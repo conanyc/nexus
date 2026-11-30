@@ -1,5 +1,5 @@
 /**
- * 进程内事件总线：把容器事件、CLI 任务进度、网关请求、活动日志统一推给 UI（SSE）。
+ * In-process event bus: pushes container events, CLI job progress, gateway requests, and activity logs to the UI uniformly (SSE).
  */
 import { EventEmitter } from 'node:events';
 import { db, nowIso } from '../db.ts';
@@ -14,7 +14,7 @@ export type BusEvent =
 export const bus = new EventEmitter();
 bus.setMaxListeners(200);
 
-/** 写活动日志 + 广播 */
+/** Write an activity log entry + broadcast */
 export function logActivity(
   level: 'info' | 'success' | 'warn' | 'error',
   kind: string,

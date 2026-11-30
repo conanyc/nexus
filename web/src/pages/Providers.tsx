@@ -39,7 +39,7 @@ type TestResult = {
   ok: boolean;
   message: string;
   latencyMs: number;
-  /** 全部端点都因「Key 放错方案」失败时，该改填到哪个内置方案 */
+  /** When all endpoints fail because the key was put in the wrong plan, which built-in plan to move it to */
   suggestPreset?: string;
   endpoints?: { label: string; protocol: string; status: number | null; ok: boolean; message: string; latencyMs: number }[];
 };
@@ -207,7 +207,7 @@ function ProviderCard({
 
   const presetName = (key: string) => presets.find((p) => p.key === key)?.name ?? key;
 
-  // 边输边识别：Token Plan 的 Key 有固定前缀，填错卡片当场就能拦下来
+  // Detect as you type: Token Plan keys have a fixed prefix, so a key in the wrong card can be caught immediately
   const crossHint = preset?.keyCrossHints?.find((h) => {
     try {
       return new RegExp(h.pattern).test(apiKey.trim());
@@ -216,7 +216,7 @@ function ProviderCard({
     }
   });
 
-  /** 把当前卡片（或刚输入的）Key 改填到另一个内置方案 */
+  /** Move the current card's (or just-entered) key to another built-in plan */
   const movePreset = async (presetKey: string, key?: string) => {
     setBusy('move');
     try {
@@ -259,7 +259,7 @@ function ProviderCard({
     try {
       const res = await api.post<TestResult>(`/api/providers/${provider.id}/test`);
       setTest(res);
-      // 提示语只放结论：逐端点的细节已经在卡片里，弹窗里再贴一遍会糊住页面
+      // Keep the toast to the conclusion only: per-endpoint details are already in the card, repeating them in a popup would clutter the page
       toast.push(res.ok ? res.message : tr("测试没通过，原因见卡片"), res.ok ? 'success' : 'error');
     } catch (e) {
       toast.push((e as Error).message, 'error');
@@ -302,7 +302,7 @@ function ProviderCard({
         </div>
       </div>
 
-      {/* 默认模型：容器接入这张卡时钉的就是它，容器可单独覆盖 */}
+      {/* Default model: the one pinned when a container connects to this card; the container can override it */}
       {(() => {
         const models = new Map<string, string>();
         for (const a of provider.aliases) if (a.realModel) models.set(a.realModel, a.alias);

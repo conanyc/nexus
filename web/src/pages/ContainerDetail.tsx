@@ -54,7 +54,7 @@ interface DetailPayload {
 const TOOLS = [
   { id: 'claude', protocol: 'anthropic', endpoint: '/anthropic', configType: 'env', requiresRuntime: 'node', configHint: '~/.claude/settings.json' },
   { id: 'codex', protocol: 'codex', endpoint: '/codex/v1', configType: 'file', requiresRuntime: 'node', configHint: '~/.codex/config.toml' },
-  // Kimi Code CLI 是单二进制分发，不需要 Node/Python；配置写 TOML，不读环境变量
+  // Kimi Code CLI is a single-binary distribution, no Node/Python needed; config is written to TOML, it does not read env vars
   { id: 'kimi', protocol: 'openai', endpoint: '/openai/v1', configType: 'file', requiresRuntime: 'none', configHint: '~/.kimi-code/config.toml' },
 ] as const;
 
@@ -74,10 +74,10 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
   const [job, setJob] = useState<Job | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState<string | null>(null);
   const [check, setCheck] = useState<{ ok: boolean; via: string; detail: string } | null>(null);
-  /** 三个协议各自的可用模型，按 CLI 下拉用 */
+  /** Available models per protocol, used by the CLI dropdowns */
   const [models, setModels] = useState<Record<string, ModelOption[]>>({});
   const [savingModel, setSavingModel] = useState<string | null>(null);
-  /** CLI 卡片展开状态：默认全部折叠，点右上角图标切换 */
+  /** CLI card expansion state: all collapsed by default, toggle via the top-right icon */
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -108,7 +108,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
   useEffect(() => {
     void load();
     void runProbe();
-    // 模型清单只随提供商配置变化，详情打开时拉一次即可
+    // The model list only changes with provider config, so fetch it once when the detail view opens
     void Promise.all(
       ['anthropic', 'codex', 'openai'].map(async (p) => {
         try {
@@ -124,7 +124,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [containerId]);
 
-  // 任务进度轮询
+  // Job progress polling
   useEffect(() => {
     if (pollRef.current) clearInterval(pollRef.current);
     if (!job || job.status !== 'running') return;
@@ -139,7 +139,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
           else toast.push(next.error ?? trt`${next.title} 失败`, 'error');
         }
       } catch {
-        /* 忽略单次轮询失败 */
+        /* Ignore a single failed poll */
       }
     }, 1200);
     return () => {
@@ -175,7 +175,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
     }
   };
 
-  /** 保存该 CLI 的模型选择；空串 = 恢复用提供商默认模型 */
+  /** Save this CLI's model selection; empty string = revert to the provider's default model */
   const saveModel = async (toolId: string, model: string) => {
     setSavingModel(toolId);
     try {
@@ -270,7 +270,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
 
                 return (
                   <div key={tool.id}>
-                    {/* 折叠态摘要：常驻显示 CLI 名与关键状态，右侧图标切换展开 */}
+                    {/* Collapsed summary: always show CLI name and key status, icon on the right toggles expansion */}
                     <div className="flex items-center justify-between gap-3 px-5 py-3">
                       <button
                         type="button"
@@ -304,7 +304,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                       </button>
                     </div>
 
-                    {/* 展开态：运行时 / 模型 / 操作 / 配置原文 */}
+                    {/* Expanded view: runtime / model / actions / raw config */}
                     {open ? (
                       <div className="expand-in border-t border-line px-5 py-4">
                         <div className="flex flex-wrap items-start justify-between gap-3">

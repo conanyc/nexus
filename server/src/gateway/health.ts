@@ -1,16 +1,16 @@
 /**
- * 上游健康熔断（进程内状态，零依赖）
+ * Upstream health circuit breaker (in-process state, zero dependencies)
  *
- * 把「换一张卡就能用」的故障纳入降权：
- *  - 网络层连不上：ETIMEDOUT / ECONNREFUSED / ENOTFOUND / socket hang up / TLS 失败
- *  - 上游明确拒绝：401 / 403（Key 填错方案、该卡不放行这个模型）
- * 其它业务错误（模型名写错、限流等）换卡未必有用，交给 explainUpstreamAuthError 解释，不降权。
+ * Treat "switching to another card fixes it" failures as demotion-worthy:
+ *  - Network unreachable: ETIMEDOUT / ECONNREFUSED / ENOTFOUND / socket hang up / TLS failure
+ *  - Explicit upstream rejection: 401 / 403 (Key entered for the wrong plan, or this card does not allow the model)
+ * Other business errors (wrong model name, rate limits, etc.) may not be fixed by switching cards; leave them to explainUpstreamAuthError and do not demote.
  *
- * 为什么需要：库里可能同时有「填了 Key 但官方域连不通」和「实际可用」两张真卡，
- * 只按模型别名归属选卡会把请求一直投给死掉的那张，用户看到 502 却不知道该改哪里。
+ * Why: the library may hold both a real card "with a Key but an unreachable official domain" and one that "actually works";
+ * selecting cards purely by model alias ownership keeps sending requests to the dead one, leaving the user with a 502 and no idea what to change.
  *
- * 策略：一次连接失败即降权（网络超时动辄几十秒，不该让用户连等两次）；
- * 冷却 5 分钟后自动放回候选池重新探测；期间只要收到一次 <500 的响应就立即恢复。
+ * Policy: a single connection failure triggers demotion (network timeouts can take tens of seconds, so users should not wait twice);
+ * after a 5-minute cooldown the card returns to the candidate pool for re-probing; any single <500 response during that window restores it immediately.
  */
 export const HEALTH_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -25,12 +25,12 @@ interface HealthState {
 
 const state = new Map<string, HealthState>();
 
-/** 是否属于「换一张卡就能用」的故障 */
+/** Whether this is a failure that "switching to another card fixes" */
 export function isFailoverReason(message: string): boolean {
   return FAILOVER_REASON.test(message);
 }
 
-/** 返回需要写进活动日志的说明；null 表示该错误不该降权（换卡也解决不了） */
+/** Return a note to write to the activity log; null means the error should not trigger demotion (switching cards would not help) */
 export function markFailure(providerId: string, providerName: string, message: string): string | null {
   if (!isFailoverReason(message)) return null;
   const prev = state.get(providerId);
@@ -57,7 +57,7 @@ export function isDown(providerId: string): boolean {
   return true;
 }
 
-/** 给管理面展示当前被降权的卡（可选，便于排障） */
+/** Show currently demoted cards to the management UI (optional, for troubleshooting) */
 export function healthSnapshot(): { providerId: string; failures: number; retryAt: string; reason: string }[] {
   const now = Date.now();
   return [...state.entries()]
@@ -70,7 +70,7 @@ export function healthSnapshot(): { providerId: string; failures: number; retryA
     }));
 }
 
-/** 仅供单元测试清空状态 */
+/** Clear state for unit tests only */
 export function __resetHealthForTest(): void {
   state.clear();
 }

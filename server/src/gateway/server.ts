@@ -1,12 +1,12 @@
 /**
- * AI Gateway Proxy —— 代理面（设计文档第 3 章）
+ * AI Gateway Proxy — proxy plane (design doc chapter 3)
  *
- * 职责：
- *  1. 多协议端点：/anthropic、/openai/v1、/codex/v1
- *  2. 虚拟 Key 鉴权：容器内 CLI 只持有 nm_xxxxxxxx，由网关识别来源容器
- *  3. 真实 Key 注入：转发前替换鉴权头，容器侧零改动即可换 Key
- *  4. 流式透传 + Token 计量 + 成本核算
- *  5. 模拟上游：未配置真实 Key 时本地生成合规响应，便于联调与演示
+ * Responsibilities:
+ *  1. Multi-protocol endpoints: /anthropic, /openai/v1, /codex/v1
+ *  2. Virtual Key auth: the CLI inside the container only holds nm_xxxxxxxx; the gateway identifies the source container
+ *  3. Real Key injection: replace the auth header before forwarding, so Keys can be swapped with zero changes on the container side
+ *  4. Stream passthrough + Token metering + cost accounting
+ *  5. Mock upstream: when no real Key is configured, generate protocol-compliant responses locally for integration testing and demos
  */
 import http from 'node:http';
 import https from 'node:https';
@@ -29,7 +29,7 @@ interface Pricing {
   currency: 'USD' | 'CNY';
 }
 
-/** 一次请求最终选定的上游；reason 有值时表示没有可用上游，需要回 503 说明原因 */
+/** The upstream finally selected for a request; when reason has a value, no upstream is available and a 503 should be returned with the explanation */
 interface ResolvedUpstream {
   provider: ModelProvider | null;
   endpoint: ProviderEndpoint | null;
@@ -38,15 +38,15 @@ interface ResolvedUpstream {
   reason?: string;
 }
 
-/** 1 美元兑多少人民币，取自设置；异常值兜底 7.1（用于把美元定价折算成人民币记账） */
+/** How many CNY one USD is worth, from settings; falls back to 7.1 for abnormal values (used to convert USD pricing to CNY for accounting) */
 function cnyPerUsd(): number {
   const r = Number(loadSettings().usdCnyRate);
   return Number.isFinite(r) && r >= 1 && r <= 20 ? r : 7.1;
 }
 
 /**
- * 上游 4xx 时把错误码翻译成「该怎么做」写进活动流。
- * 同一提供商 + 同一个错误码 10 分钟内只记一次，否则 CLI 自动重试会把活动流刷满。
+ * When an upstream returns 4xx, translate the error code into an actionable hint and write it to the activity feed.
+ * The same provider + same error code is recorded only once every 10 minutes; otherwise CLI auto-retries would flood the activity feed.
  */
 const lastHintAt = new Map<string, number>();
 function explainOnce(providerId: string, providerName: string, bodyText: string): void {
@@ -72,7 +72,7 @@ export interface GatewayRequestLog {
   inputTokens: number;
   outputTokens: number;
   cost: number;
-  /** 本次请求是否命中了可用定价（false = 官方没公开价格，成本仅供参考） */
+  /** Whether this request matched usable pricing (false = no official price published, cost is for reference only) */
   priced: boolean;
   simulated: boolean;
   streamed: boolean;
@@ -91,14 +91,14 @@ function resolveRoute(pathname: string): { protocol: Protocol; upstreamPath: str
   if (pathname.startsWith('/codex')) {
     return { protocol: 'codex', upstreamPath: pathname.slice('/codex'.length) || '/v1/responses', cli: 'codex' };
   }
-  // 根路径兼容：CLI 直接把 base_url 指向网关根
+  // Root path compatibility: CLI points base_url directly at the gateway root
   if (pathname.startsWith('/v1/messages')) return { protocol: 'anthropic', upstreamPath: pathname, cli: 'claude' };
   if (pathname.startsWith('/v1/responses')) return { protocol: 'codex', upstreamPath: pathname, cli: 'codex' };
   if (pathname.startsWith('/v1/')) return { protocol: 'openai', upstreamPath: pathname, cli: 'openai' };
   return null;
 }
 
-/** 给用户看的协议名，报错时用它而不是内部枚举值 */
+/** Protocol name shown to users; use it in errors instead of the internal enum value */
 const PROTOCOL_LABEL: Record<EndpointProtocol, string> = {
   anthropic: 'Anthropic Messages',
   openai: 'OpenAI Chat Completions',
@@ -106,8 +106,8 @@ const PROTOCOL_LABEL: Record<EndpointProtocol, string> = {
 };
 
 /**
- * 拼接上游地址，避免版本段重复或缺失。
- * 实现与坑位说明放在 url.ts，这里 re-export 保持调用方不变。
+ * Join upstream URLs, avoiding duplicated or missing version segments.
+ * Implementation and pitfall notes live in url.ts; re-exported here to keep callers unchanged.
  */
 export { joinUrl, upstreamPathFor, targetUrl } from './url.ts';
 
@@ -139,7 +139,7 @@ function readBody(req: http.IncomingMessage): Promise<Buffer> {
   });
 }
 
-/** 从请求体里提取用于兜底估算的输入文本 */
+/** Extract input text from the request body for fallback estimation */
 function inputTextOf(protocol: Protocol, body: any): string {
   if (!body) return '';
   if (protocol === 'anthropic') {
@@ -323,7 +323,7 @@ export class GatewayService {
     const inputText = inputTextOf(route.protocol, body);
     const fallbackInput = estimateTokens(inputText);
 
-    // 统一改写 model：别名 → 真实模型
+    // Rewrite model uniformly: alias → real model
     if (body && realModel && body.model !== realModel) body.model = realModel;
 
     const finish = (info: {
@@ -335,9 +335,9 @@ export class GatewayService {
     }) => {
       const latencyMs = Date.now() - startedAt;
       const price = pricing ?? this.defaultPricing(provider, realModel);
-      // 没有可用定价时不假装 0 元，而是标记 priced=false，看板上提示「未定价」
+      // When no usable pricing exists, don't pretend it is 0; mark priced=false and show "unpriced" on the dashboard
       const priced = !!price && (price.inputPrice > 0 || price.outputPrice > 0);
-      // 统一以人民币记账：人民币定价直接用，美元定价按设置汇率折算成人民币
+      // Account uniformly in CNY: use CNY pricing directly, convert USD pricing to CNY at the configured rate
       const fx = price?.currency === 'USD' ? cnyPerUsd() : 1;
       const cost = price ? costOf(info.inputTokens, info.outputTokens, price.inputPrice, price.outputPrice) * fx : 0;
       usageRepo.insert({
@@ -406,15 +406,15 @@ export class GatewayService {
   }
 
   /**
-   * 模拟卡截胡保护。
+   * Mock-card hijack protection.
    *
-   * 内置预设播种时会生成 fast / strong / kimi-for-coding 这类别名，也占住了
-   * claude-haiku-4-5、deepseek-v4-pro 这类常见真实模型名，而它们全指向「模拟上游」卡。
-   * 用户后来把真实 Key 填到另一张卡上，请求仍然被模拟卡接走 —— 这就是
-   * 「测试链接通过、对话却一直返回【模拟上游】」的根因。
+   * When built-in presets are seeded they generate aliases like fast / strong / kimi-for-coding, and also occupy
+   * common real model names like claude-haiku-4-5 / deepseek-v4-pro, all pointing at "mock upstream" cards.
+   * If the user later fills a real Key into another card, requests still get taken by the mock card — this is
+   * the root cause of "connection test passes, but every chat returns [Mock Upstream]".
    *
-   * 规则：命中的卡没有真实 Key 时，只要库里还有「有真实 Key + 具备该协议」的卡，
-   * 就把请求改投过去。模拟只做兜底，不抢占真实流量。
+   * Rule: when the matched card has no real Key, as long as there is a card in the DB with "a real Key + support for this protocol",
+   * redirect the request there. Mocking is only a fallback and must not hijack real traffic.
    */
   private preferReal(
     current: ModelProvider,
@@ -439,11 +439,11 @@ export class GatewayService {
       const picked = candidates.find((p) => p.id === prefer);
       if (picked) return picked;
     }
-    // 模型名在真卡上有精确别名或同名真实模型时优先，多张真卡才不会选错
+    // Prefer when the model name has an exact alias or a same-named real model on a real card, so multiple real cards won't be confused
     return candidates.find((p) => p.aliases.some((a) => a.alias === model || a.realModel === model)) ?? candidates[0];
   }
 
-  /** 改投真实上游只记一次活动日志，避免每个请求都刷屏 */
+  /** Log a redirect to a real upstream only once in the activity feed, to avoid flooding on every request */
   private redirected = new Set<string>();
   private noteRedirect(model: string, from: string, to: string): void {
     const k = `${model}|${from}|${to}`;
@@ -452,7 +452,7 @@ export class GatewayService {
     logActivity('warn', 'gateway', `模型 ${model} 原本落在模拟卡「${from}」上，已改投真实上游「${to}」`);
   }
 
-  /** 走模拟时把「为什么没走真实上游」讲清楚，省得用户以为 Key 没生效 */
+  /** When falling back to mock, explain clearly "why a real upstream wasn't used", so users don't think the Key didn't take effect */
   private simulatedHint(need: EndpointProtocol, model: string): string {
     const withKey = providersStore.list().filter((p) => p.enabled && p.hasKey && !p.simulated);
     if (!withKey.length) return '当前没有任何提供商填入真实 API Key，请在「提供商」页填写。';
@@ -465,11 +465,11 @@ export class GatewayService {
   }
 
   /**
-   * 选上游 = 静态归属解析 + 动态健康熔断。
+   * Upstream selection = static ownership resolution + dynamic health circuit breaking.
    *
-   * 静态部分只看配置（别名 / 端点 / 有没有 Key）；动态部分把「刚刚连不上」的卡
-   * 临时换掉。少了后半段，一张填了 Key 但上游不可达的卡会一直吃掉所有请求，
-   * 而旁边能用的真卡闲着，用户只看到 502。
+   * The static part only looks at configuration (aliases / endpoints / whether there is a Key); the dynamic part
+   * temporarily swaps out cards that "just failed to connect". Without the latter, a card with a Key but an unreachable
+   * upstream would keep swallowing all requests while a usable real card sits idle, and the user only sees a 502.
    */
   private resolveProvider(protocol: Protocol, model: string, req: http.IncomingMessage): ResolvedUpstream {
     const r = this.resolveProviderRaw(protocol, model, req);
@@ -478,7 +478,7 @@ export class GatewayService {
     return this.avoidDown(r, endpointProtocolOf(protocol), model, prefer);
   }
 
-  /** 上游网络故障降权后改投：换卡的同时把模型名映射成新卡认得的，否则换过去也是 403 */
+  /** Redirect after an upstream network failure triggers deprioritization: while switching cards, map the model name to one the new card recognizes, otherwise it is still a 403 */
   private avoidDown(r: ResolvedUpstream, need: EndpointProtocol, model: string, prefer?: string): ResolvedUpstream {
     if (!r.provider || !r.endpoint || prefer || !isDown(r.provider.id)) return r;
     const candidates = providersStore
@@ -523,12 +523,12 @@ export class GatewayService {
   }
 
   /**
-   * 选上游：先看模型归属，再看该提供商是否真的具备本次请求所需的上游能力。
+   * Upstream selection: first look at model ownership, then at whether the provider really has the upstream capability this request needs.
    *
-   * 关键点：不能只看 kind。kind 只决定鉴权头，能不能接 responses 请求取决于
-   * provider.endpoints 里有没有 responses 端点。老逻辑按「有 Key 优先」挑，
-   * 会把 Codex 的 /v1/responses 发给只会 chat/completions 的厂商，用户拿到 404
-   * 却看不出是选错了上游。
+   * Key point: you can't look only at kind. kind only decides the auth header; whether responses requests are accepted depends on
+   * whether provider.endpoints contains a responses endpoint. The old logic picked by "has a Key first",
+   * which would send Codex's /v1/responses to a vendor that only speaks chat/completions; the user got a 404
+   * with no clue that the wrong upstream had been chosen.
    */
   private resolveProviderRaw(
     protocol: Protocol,
@@ -558,12 +558,12 @@ export class GatewayService {
             reason: `模型 ${model} 所属的提供商「${hit.provider.name}」已停用，请在「提供商」页启用。`,
           };
         }
-        // 别名命中模拟卡时改投真实上游，否则「填了 Key 却一直是模拟」无解
+        // When an alias hits a mock card, redirect to a real upstream; otherwise "Key filled but still mock" is unresolvable
         const real = this.preferReal(hit.provider, need, model, prefer);
         const owner = real ?? hit.provider;
         const endpoint = providersStore.endpointFor(owner, need);
         if (!endpoint) {
-          // 这张卡接不了这类请求（例如拿 fast 去吃 responses）：先找别家能接的，再报错
+          // This card can't handle this kind of request (e.g. using fast for responses): first find another that can, then error out
           const alt = providersStore.pick(need, prefer);
           const altEndpoint = alt ? providersStore.endpointFor(alt, need) : null;
           if (alt && altEndpoint) {
@@ -591,7 +591,7 @@ export class GatewayService {
         };
       }
 
-      // 直接指定真实模型名：按别名表里的 real_model 反查所属提供商
+      // Directly specified real model name: look up the owning provider via real_model in the alias table
       const missing: string[] = [];
       for (const p of providersStore.list()) {
         if (!p.enabled) continue;
@@ -602,7 +602,7 @@ export class GatewayService {
           missing.push(p.name);
           continue;
         }
-        // 同名真实模型也可能落在模拟卡上（内置预设占了不少常见模型名），同样改投真实卡
+        // A same-named real model may also land on a mock card (built-in presets occupy many common model names); redirect to a real card here too
         const real = this.preferReal(p, need, model, prefer);
         if (real) {
           const realEndpoint = providersStore.endpointFor(real, need);
@@ -624,9 +624,9 @@ export class GatewayService {
       }
     }
 
-    // 模型名写在某个预设卡的模型清单里（例如千帆套餐的 qianfan-code-latest）时，按清单认领归属。
-    // 少了这步就会掉到下面「挑第一张有 Key 的卡」，把请求发给根本不认识这个模型的厂商，
-    // 用户只看到一句 403 Request not allowed，很难想到是选错了上游。
+    // When a model name appears in a preset card's model list (e.g. qianfan-code-latest of a Qianfan plan), claim ownership by that list.
+    // Without this step it falls through to "pick the first card with a Key" below, sending the request to a vendor that doesn't recognize the model at all,
+    // and the user only sees "403 Request not allowed", making it hard to suspect the wrong upstream was chosen.
     if (model && !prefer) {
       const owners = providersStore
         .list()
@@ -660,8 +660,8 @@ export class GatewayService {
   }
 
   /**
-   * 兜底定价：别名价 → 预设里该模型的官方价 → null（不猜，也不用别的模型的价格顶替）。
-   * 以前这里会回落到 aliases[0]，多模型厂商会串价，成本直接失真。
+   * Fallback pricing: alias price → the model's official price in the preset → null (no guessing, no substituting another model's price).
+   * Previously this fell back to aliases[0], which cross-wired prices for multi-model vendors and distorted cost directly.
    */
   private defaultPricing(provider: ModelProvider, model: string | null): Pricing | null {
     const exact = provider.aliases.find((x) => x.realModel === model);
@@ -675,7 +675,7 @@ export class GatewayService {
     return null;
   }
 
-  /** 真实转发：替换鉴权头，透传流，边转发边计量 */
+  /** Real forwarding: replace the auth header, pass the stream through, and meter while forwarding */
   private forward(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -715,12 +715,12 @@ export class GatewayService {
       const v = req.headers[h];
       if (typeof v === 'string') headers[h] = v;
     }
-    // 鉴权头按**端点协议**决定，不是按厂商主协议：同一厂商的两个端点鉴权方式不同
+    // The auth header is decided by the **endpoint protocol**, not the vendor's primary protocol: two endpoints of the same vendor authenticate differently
     const ep = ctx.endpoint;
     if (ep.protocol === 'anthropic') {
       headers['x-api-key'] = ctx.realKey;
-      // 国产厂商的 anthropic 端点两种写法都收，Claude Code 走 ANTHROPIC_AUTH_TOKEN 时是
-      // Authorization: Bearer，双发能覆盖两种情况，避免「地址对了但 401」
+      // Domestic vendors' anthropic endpoints accept both styles; when Claude Code uses ANTHROPIC_AUTH_TOKEN it is
+      // Authorization: Bearer, so sending both covers both cases and avoids "right address but 401"
       if (ep.authStyle === 'both') headers.authorization = `Bearer ${ctx.realKey}`;
       if (typeof headers['anthropic-version'] !== 'string') headers['anthropic-version'] = '2023-06-01';
     } else {
@@ -749,14 +749,14 @@ export class GatewayService {
         }
         outHeaders['access-control-allow-origin'] = '*';
         const upStatus = up.statusCode || 502;
-        // 能拿到响应头就说明网络是通的（4xx 是鉴权/模型问题，不是上游死了），解除降权
+        // Getting response headers means the network is fine (4xx is an auth/model issue, not a dead upstream), so clear the deprioritization
         if (upStatus < 500) {
           const note = markSuccess(ctx.provider.id, ctx.provider.name);
           if (note) logActivity('info', 'gateway', note);
         }
         res.writeHead(upStatus, outHeaders);
 
-        // 错误响应体很小，顺手存一份用来解释「为什么 401」。SSE 正常流不缓存，避免占内存。
+        // Error response bodies are small, so save a copy to explain "why 401". Normal SSE streams are not cached, to avoid using memory.
         const errChunks: Buffer[] = [];
         let errSize = 0;
         const sniffError = upStatus >= 400 && !isSse;
@@ -774,8 +774,8 @@ export class GatewayService {
           if (sniffError) {
             const errText = Buffer.concat(errChunks).toString('utf8');
             explainOnce(ctx.provider.id, ctx.provider.name, errText);
-            // 401/403 = 这张卡虽然有 Key 但用不了（Key 填错方案 / 模型不放行）。
-            // 有别家真卡时降权改投，别让用户对着一个 403 干瞪眼。
+            // 401/403 = this card has a Key but can't use it (Key filled in the wrong plan / model not allowed).
+            // When another real card is available, deprioritize and redirect; don't leave the user staring at a 403.
             if (upStatus === 401 || upStatus === 403) {
               const note = markFailure(
                 ctx.provider.id,
@@ -820,7 +820,7 @@ export class GatewayService {
     upstream.end(payload);
   }
 
-  /** 模拟上游：生成协议合规的响应（SSE 或 JSON），让全链路可离线联调 */
+  /** Mock upstream: generate protocol-compliant responses (SSE or JSON) so the whole chain can be integration-tested offline */
   private respondSimulated(
     res: http.ServerResponse,
     protocol: Protocol,

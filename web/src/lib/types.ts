@@ -1,4 +1,4 @@
-/** 与后端约定的领域类型（镜像 server/src/domain/types.ts 的子集） */
+/** Domain types agreed with the backend (a subset mirroring server/src/domain/types.ts) */
 
 export type CliStatus = 'unknown' | 'not_installed' | 'installed' | 'configured' | 'ready';
 
@@ -17,7 +17,7 @@ export interface AnmContainer {
   name: string;
   image: string;
   nodeId: string;
-  /** docker = 容器；windows-local = 运行本软件的 Windows 宿主机 */
+  /** docker = container; windows-local = the Windows host running this software */
   nodeKind?: 'docker' | 'windows-local';
   status: 'running' | 'exited' | 'dead' | 'created' | 'paused';
   managed: boolean;
@@ -27,7 +27,7 @@ export interface AnmContainer {
   gatewayConfigured: boolean;
   matchedBy: string | null;
   lastProbeAt: string | null;
-  /** 容器级模型覆盖：按 CLI 区分的真实模型名，空表示用提供商默认模型 */
+  /** Container-level model overrides: real model names per CLI; empty means use the provider's default model */
   modelOverrides?: Partial<Record<'claude' | 'codex' | 'kimi', string>>;
   createdAt: string;
 }
@@ -44,7 +44,7 @@ export interface ModelAlias {
   currency: Currency;
 }
 
-/** 上游端点能力（与入站协议 codex 的换算：codex ↔ responses） */
+/** Upstream endpoint capability (mapping to the inbound codex protocol: codex ↔ responses) */
 export type EndpointProtocol = 'anthropic' | 'openai' | 'responses';
 
 export interface ProviderEndpoint {
@@ -52,9 +52,9 @@ export interface ProviderEndpoint {
   baseUrl: string;
   label: string;
   note?: string;
-  /** 路径拼接：v1 = 接 /v1/...；bare = baseUrl 已是完整前缀（千帆套餐地址） */
+  /** Path joining: v1 = append /v1/...; bare = baseUrl is already a complete prefix (Qianfan plan addresses) */
   pathStyle?: 'v1' | 'bare';
-  /** 鉴权头：auto = 按协议选一种；both = x-api-key 与 Bearer 双发 */
+  /** Auth header: auto = choose one by protocol; both = send x-api-key and Bearer together */
   authStyle?: 'auto' | 'both';
 }
 
@@ -63,12 +63,12 @@ export interface ModelProvider {
   name: string;
   kind: 'anthropic' | 'openai';
   baseUrl: string;
-  /** 该 Key 能驱动的所有端点，至少一条 */
+  /** All endpoints this Key can drive, at least one */
   endpoints: ProviderEndpoint[];
   keyScope: 'general' | 'plan';
-  /** 内置预设标识，自定义提供商为 null */
+  /** Built-in preset identifier, null for custom providers */
   presetKey: string | null;
-  /** 该提供商的默认真实模型名；容器未单独指定时用这个 */
+  /** This provider's default real model name; used when a container does not specify one */
   defaultModel?: string | null;
   hasKey: boolean;
   simulated: boolean;
@@ -100,7 +100,7 @@ export interface GatewayRequestLog {
   inputTokens: number;
   outputTokens: number;
   cost: number;
-  /** false = 该模型没有可用定价，成本仅供参考 */
+  /** false = no usable pricing for this model, cost is indicative only */
   priced: boolean;
   simulated: boolean;
   streamed: boolean;
@@ -188,7 +188,7 @@ export interface PresetModel {
 
 export interface ProviderPreset {
   key: string;
-  /** 归属厂商，界面按此把多个方案归到同一张卡片 */
+  /** Owning vendor; the UI groups multiple plans into one card based on this */
   vendor: string;
   name: string;
   kind: 'anthropic' | 'openai';
@@ -200,13 +200,13 @@ export interface ProviderPreset {
   currency: Currency;
   keyPlaceholder: string;
   hint?: string;
-  /** Key 形态识别：命中的话说明这把 Key 属于别的方案 */
+  /** Key shape detection: a match means this Key belongs to a different plan */
   keyCrossHints?: KeyCrossHint[];
   models: PresetModel[];
 }
 
 export interface KeyCrossHint {
-  /** 正则字符串 */
+  /** Regex string */
   pattern: string;
   suggestPreset: string;
   message: string;

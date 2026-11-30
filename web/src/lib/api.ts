@@ -1,5 +1,5 @@
 import { tr, trt } from './i18n.ts';
-/** 管理面 API 客户端：统一错误提取与 JSON 处理 */
+/** Admin-plane API client: centralized error extraction and JSON handling */
 
 type Init = Omit<RequestInit, 'body'> & { body?: unknown };
 
@@ -37,7 +37,7 @@ export const api = {
   del: <T,>(path: string, body?: unknown) => request<T>(path, { method: 'DELETE', body }),
 };
 
-/** 订阅 SSE（活动流 / 网关请求 / 容器状态） */
+/** Subscribe to SSE (activity stream / gateway requests / container status) */
 export function subscribeEvents(onEvent: (evt: { type: string; payload: unknown }) => void): () => void {
   let source: EventSource | null = null;
   let closed = false;
@@ -49,7 +49,7 @@ export function subscribeEvents(onEvent: (evt: { type: string; payload: unknown 
       try {
         onEvent(JSON.parse(e.data));
       } catch {
-        /* 忽略心跳 */
+        /* Ignore heartbeats */
       }
     };
     source.onerror = () => {

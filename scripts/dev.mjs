@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 开发模式：同时启动管理面服务（--watch 热重启）与 Vite 前端（HMR）。
- * 前端通过 vite proxy 把 /api 转发到 127.0.0.1:8789。
+ * Dev mode: start the admin-plane service (--watch hot restart) and the Vite frontend (HMR) together.
+ * The frontend uses the vite proxy to forward /api to 127.0.0.1:8789.
  */
 import { spawn } from 'node:child_process';
 import process from 'node:process';

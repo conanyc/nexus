@@ -1,7 +1,7 @@
 /**
- * 节点发现（设计文档 4.2 / 流程 A）
- *  - 本地 Docker：Engine API 列表 + /events 流实时监听
- *  - 纳管规则：容器名/镜像名命中关键词，或人工注册
+ * Node discovery (design doc 4.2 / flow A)
+ *  - Local Docker: Engine API list + real-time /events stream listening
+ *  - Management rules: container name/image name matches a keyword, or manual registration
  */
 import { docker, LOCAL_NODE_ID, platformLabel } from '../docker/engine.ts';
 import { ensureLocalWindowsNode, isLocalWindows } from '../nodes/local-windows.ts';
@@ -20,11 +20,11 @@ export class DiscoveryService {
     status: 'offline',
     lastSeenAt: new Date().toISOString(),
   };
-  /** docker 侧实时状态缓存 */
+  /** Real-time status cache on the docker side */
   private runtime = new Map<string, { status: ContainerStatus; createdAt: string }>();
   private heartbeat: NodeJS.Timeout | null = null;
 
-  /** 新纳管的运行中容器回调（用于自动探测） */
+  /** Callback for newly managed running containers (used for auto-probing) */
   onManagedRunning?: (c: AnmContainer) => void;
 
   getNode(): AnmNode {
@@ -44,9 +44,9 @@ export class DiscoveryService {
     return { ...c, status: isLocalWindows(c.id) ? 'running' : (this.runtime.get(id)?.status ?? 'exited') };
   }
 
-  /** 全量同步一次：Docker 列表 → 本地库 → 按规则纳管 */
+  /** Full sync: Docker list → local database → apply management rules */
   async refresh(reason = 'refresh'): Promise<AnmContainer[]> {
-    // Windows 本机节点始终存在；Docker 不可用时也不影响它
+    // The Windows local node always exists; Docker being unavailable does not affect it
     ensureLocalWindowsNode();
     const settings = loadSettings();
     const keywords = settings.keywords.map((k) => k.toLowerCase()).filter(Boolean);
@@ -100,14 +100,14 @@ export class DiscoveryService {
         containersRepo.patch(c.Id, { virtualKey: virtualKeyFor(c.Id) });
       }
 
-      // 已纳管且正在运行 → 触发自动探测
+      // Managed and running → trigger auto-probe
       const after = containersRepo.get(c.Id)!;
       if (after.managed && c.State === 'running' && this.onManagedRunning && (!before?.lastProbeAt || !before.managed)) {
         this.onManagedRunning(after);
       }
     }
 
-    // 容器被销毁 → 清理记录（本机节点不是 Docker 容器，必须跳过）
+    // Container destroyed → clean up its record (the local node is not a Docker container and must be skipped)
     for (const c of containersRepo.list()) {
       if (isLocalWindows(c.id)) continue;
       if (!seen.has(c.id)) {
@@ -124,7 +124,7 @@ export class DiscoveryService {
     return this.listContainers();
   }
 
-  /** 启动 /events 监听 + 心跳 */
+  /** Start /events listening + heartbeat */
   async start(): Promise<void> {
     await this.refresh('boot');
     this.stopEvents = docker.streamEvents(
@@ -144,7 +144,7 @@ export class DiscoveryService {
     if (this.heartbeat) clearInterval(this.heartbeat);
   }
 
-  /** 手动注册 / 取消纳管 */
+  /** Manual registration / un-management */
   setManaged(id: string, managed: boolean): AnmContainer {
     const c = containersRepo.get(id);
     if (!c) throw new Error('容器不存在');

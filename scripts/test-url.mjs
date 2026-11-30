@@ -1,12 +1,12 @@
 /**
- * 纯函数回归测试（不联网、不启动服务）
+ * Pure-function regression tests (no network, no server startup)
  *
- * 覆盖三类真实踩过的坑：
- *  - 千帆 /v2 + /v1/chat/completions 被拼成 /v2/v1/...（上游 404）
- *  - 千帆套餐地址 /v2/coding 属于完整前缀，OpenAI 路径不带 v1，Anthropic 路径带 v1
- *  - 上游 401 的错误码（如 token_plan_person_api_key_not_allowed）要翻成可执行的动作
+ * Covers three real-world pitfalls:
+ *  - Qianfan /v2 + /v1/chat/completions being joined into /v2/v1/... (upstream 404)
+ *  - Qianfan plan addresses like /v2/coding are already complete prefixes; OpenAI paths have no v1, Anthropic paths do
+ *  - Upstream 401 error codes (e.g. token_plan_person_api_key_not_allowed) must be translated into actionable steps
  *
- * 用法：node scripts/test-url.mjs
+ * Usage: node scripts/test-url.mjs
  */
 import { joinUrl, upstreamPathFor, targetUrl } from '../server/src/gateway/url.ts';
 import { explainUpstreamAuthError } from '../server/src/core/upstream-hints.ts';
@@ -62,9 +62,9 @@ function eq(actual, expected, name) {
   }
 }
 
-/** 默认端点：不加 pathStyle，按 /v1 惯例拼 */
+/** Default endpoint: no pathStyle, joined per the /v1 convention */
 const plain = (baseUrl) => ({ protocol: 'openai', baseUrl, label: '' });
-/** 千帆套餐端点：baseUrl 已是完整前缀 */
+/** Qianfan plan endpoint: baseUrl is already a complete prefix */
 const bare = (baseUrl) => ({ protocol: 'openai', baseUrl, label: '', pathStyle: 'bare' });
 
 console.log('joinUrl');
@@ -116,7 +116,7 @@ eq(
 
 console.log('上游错误码解释');
 {
-  // 真实抓到的响应体（Key 已抹掉），OpenAI 与 Anthropic 两种包装格式
+  // Real captured response bodies (keys redacted), in both OpenAI and Anthropic wrapper formats
   const qianfanPlanWrongCard =
     '{"error":{"code":"token_plan_person_api_key_not_allowed","message":"Token Plan Person API key is not allowed for non-Token Plan Person requests","type":"invalid_request_error"},"id":"as-8jj20p1aix"}';
   const qianfanPlanWrongCardAnthropic =
@@ -134,7 +134,7 @@ console.log('上游错误码解释');
     true,
     'Token Plan Key 填错卡片 → 指向 Token Plan 方案（Anthropic 包装）',
   );
-  // 界面靠 suggestPreset 决定要不要显示「一键改填」按钮，必须是预设里真实存在的 key
+  // The UI uses suggestPreset to decide whether to show the "one-click switch" button, so it must be a key that actually exists in a preset
   eq(
     explainUpstreamAuthError(qianfanPlanWrongCard)?.suggestPreset,
     'qianfan-plan',
@@ -167,7 +167,7 @@ console.log('上游错误码解释');
 }
 
 {
-  // Key 形态识别：填错卡片要当场拦下来，而不是等测试连接才发现
+  // Key shape detection: catch a key entered into the wrong card on the spot, instead of waiting for "Test Connection"
   const qianfan = findPreset('qianfan');
   const planKey = 'bce-v3/ALTAKSP-6eHo348PmlvPBIe8fYgni/c6dae87c1e3225860d069aa9b939821f08c543bd';
   const generalKey = 'bce-v3/ALTAKH1a2b3c4d5e6f7g8h/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b';
@@ -191,7 +191,7 @@ console.log('上游错误码解释');
     'Key 形态识别的目标方案存在',
   );
 
-  // Token Plan 只放行白名单模型，往预设里加回 403 的模型会立刻红
+  // Token Plan only allows whitelisted models; adding back a 403 model to a preset turns red immediately
   const verified = ['qianfan-code-latest', 'ernie-5.5-flash-preview', 'deepseek-v4-pro', 'glm-5.2', 'glm-5.1'];
   const planModels = findPreset('qianfan-plan').models.map((m) => m.id);
   eq(
@@ -202,7 +202,7 @@ console.log('上游错误码解释');
 }
 
 /* ---------------------------------------------------------------- */
-/* CLI 安装与运行时判定（真实踩坑：20 被判成满足 >= 22）              */
+/* CLI installation and runtime checks (real pitfall: 20 was judged as satisfying >= 22)              */
 /* ---------------------------------------------------------------- */
 
 console.log('运行时版本判定');
@@ -287,7 +287,7 @@ eq(providerDefaultModel(fakeProvider('chosen-model', aliasA, 'qianfan')), 'chose
 eq(providerDefaultModel(fakeProvider(null, aliasA, 'qianfan')), 'first-alias-model', '没勾默认模型时回退到第一个别名');
 eq(providerDefaultModel(fakeProvider(null, [], 'qianfan-plan')), 'qianfan-code-latest', '别名也没有时回退到预设首个模型');
 eq(providerDefaultModel(fakeProvider(null, [], 'custom')), null, '自定义卡无别名无默认时返回 null');
-// 两个容器接入同一厂商，各自的选择互不干扰
+// Two containers connected to the same provider keep their choices independent
 const c1 = { claude: 'qianfan-code-latest' };
 const c2 = { claude: 'ernie-5.5-flash-preview' };
 eq(overrideOf(c1, 'claude'), 'qianfan-code-latest', '容器1选中模型A');
@@ -366,7 +366,7 @@ eq(autoBlock.includes('export CLAUDE_CODE_AUTO_MODE_SERVER=0'), true, 'shell 块
 eq(autoBlock.includes('ai-node-manager:claude-automode'), true, 'auto mode 块用独立标记，不与网关 env 块冲突');
 const autoModeEnv = JSON.parse(mergeClaudeSettings(null, gbase, 'nm_abc12345', null)).env;
 eq(autoModeEnv.CLAUDE_CODE_AUTO_MODE_SERVER, '0', 'settings.json env 同步写入（非交互 exec 兜底）');
-// 用户若自定义了同名 env（比如手动设成 1），接入网关时应强制纠正为 0
+// If the user defined a same-named env var manually (e.g. set to 1), force-correct it to 0 when connecting to the gateway
 const forcedOff = JSON.parse(mergeClaudeSettings(
   JSON.stringify({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: '1' } }),
   gbase, 'nm_abc12345', null,

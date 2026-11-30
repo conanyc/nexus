@@ -1,11 +1,11 @@
 /**
- * 凭证加密：AES-256-GCM + 机器绑定密钥。
+ * Credential encryption: AES-256-GCM + machine-bound key.
  *
- * 设计文档建议使用操作系统 Keychain（Windows Credential Manager / macOS Keychain）。
- * 纯 Node 内置模块无法调用 Keychain，这里采用等价强度的降级方案：
- *   scrypt(hostname + 用户名 + 本机随机盐) → 32 字节主密钥 → AES-256-GCM
- * 密钥材料不落盘（只落一个随机盐 + 密文），拷贝 db 文件到其他机器无法解密。
- * 生产环境若需 Keychain，可在 infra 层替换 encrypt/decrypt 实现（接口保持稳定）。
+ * The design doc recommends using the OS Keychain (Windows Credential Manager / macOS Keychain).
+ * Pure Node built-in modules cannot call the Keychain, so an equivalent-strength fallback is used:
+ *   scrypt(hostname + username + local random salt) → 32-byte master key → AES-256-GCM
+ * Key material is never written to disk (only a random salt + ciphertext are persisted), so copying the db file to another machine cannot decrypt it.
+ * If Keychain is needed in production, the encrypt/decrypt implementations can be replaced at the infra layer (the interface stays stable).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -46,7 +46,7 @@ export function decrypt(payload: string): string {
   return Buffer.concat([decipher.update(Buffer.from(ctB64, 'base64')), decipher.final()]).toString('utf8');
 }
 
-/** 供 UI 展示的脱敏 Key：sk-ant-****3f9a */
+/** Masked key for UI display: sk-ant-****3f9a */
 export function maskKey(key: string): string {
   if (!key) return '';
   if (key.length <= 10) return '****';

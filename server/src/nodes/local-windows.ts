@@ -1,11 +1,11 @@
 /**
- * Windows 本机节点。
+ * Windows local node.
  *
- * 它和 Docker 容器共用 containers 表 / CLI 生命周期 API / 网关鉴权，只是执行后端不同：
- *   容器        → docker exec <id> /bin/sh -c
- *   Windows 本机 → PowerShell（当前进程直接起子进程）
+ * It shares the containers table / CLI lifecycle API / gateway auth with Docker containers; only the execution backend differs:
+ *   Container     → docker exec <id> /bin/sh -c
+ *   Windows local → PowerShell (the current process spawns a child process directly)
  *
- * 固定 id 与固定虚拟 Key，保证升级前后不变；网关按 Key 反查容器时同样能找到它。
+ * A fixed id and fixed virtual Key keep it stable across upgrades; the gateway can also find it when looking up a container by Key.
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -26,8 +26,8 @@ export function isLocalWindows(id: string): boolean {
 }
 
 /**
- * 测试隔离：设置后所有 PowerShell 调用的 USERPROFILE 指向该目录，
- * 避免验证时改动真实用户配置。生产环境留空。
+ * Test isolation: once set, USERPROFILE for every PowerShell call points to this directory,
+ * so verification never modifies real user configuration. Leave empty in production.
  */
 let testHome: string | null = process.env.ANM_TEST_HOME || null;
 export function setTestHome(dir: string | null): void {
@@ -37,14 +37,14 @@ export function envOverrides(): Record<string, string> {
   return testHome ? { USERPROFILE: testHome } : {};
 }
 
-/** 网关地址：本机走回环，不需要 host.docker.internal */
+/** Gateway address: the local node uses loopback, no host.docker.internal needed */
 export function localGatewayBase(): string {
   return `http://127.0.0.1:${loadSettings().gatewayPort}`;
 }
 
 /**
- * 启动或补齐本机节点记录。幂等：已存在时只更新名字与 Key，不动 CLI 状态。
- * Docker 发现刷新时会跳过这条记录，避免被当成"已销毁的容器"删掉。
+ * Create or complete the local node record. Idempotent: when it already exists, only update the name and Key, leaving CLI state untouched.
+ * Docker discovery refresh skips this record so it is not deleted as a "destroyed container".
  */
 export function ensureLocalWindowsNode(): AnmContainer {
   const existing = containersRepo.get(LOCAL_WINDOWS_ID);
@@ -64,10 +64,10 @@ export function ensureLocalWindowsNode(): AnmContainer {
 }
 
 /**
- * 执行 PowerShell 脚本。
+ * Execute a PowerShell script.
  *
- * 用 -EncodedCommand 传 UTF-16LE base64：脚本里含中文路径、引号、换行时，
- * 命令行转义在 Windows 上极其脆弱，编码后能原样送达且不依赖调用方的代码页。
+ * Pass UTF-16LE base64 via -EncodedCommand: when the script contains Chinese paths, quotes or newlines,
+ * command-line escaping on Windows is extremely fragile; encoding delivers it verbatim and does not depend on the caller's code page.
  */
 export async function powershell(
   script: string,

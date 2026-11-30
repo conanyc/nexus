@@ -1,30 +1,30 @@
 /**
- * 容器运行时自愈（依赖自动补齐）
+ * Container runtime self-healing (automatic dependency provisioning)
  *
- * 目标：用户点「一键安装」时，不再因为容器里缺 Node / Python / pip 就停下来让人手动装。
- * 全部动作都在运行中的容器里通过 docker exec 完成，不重启容器、不改镜像。
+ * Goal: when the user clicks "One-click install", do not stop and ask for manual installation just because Node / Python / pip is missing in the container.
+ * All actions are performed inside the running container via docker exec; no container restart and no image changes.
  *
- * 降级策略（从省事到费事）：
- *   Node   → 已有且版本够用 → 直接用
- *          → 官方 tarball（可换国内镜像）装到 /usr/local，软链进 PATH
- *          → Alpine/musl 用 apk add nodejs
- *   Python → 已有且版本够用 → 直接用
- *          → 缺 pip：ensurepip → 包管理器 → uv
- *          → 版本不够（如 3.10 装不了要 3.12 的包）：用 uv 拉一个独立解释器
+ * Fallback strategy (from least to most effort):
+ *   Node   → already present with sufficient version → use directly
+ *          → official tarball (optionally a domestic mirror) installed to /usr/local, symlinked into PATH
+ *          → Alpine/musl: use apk add nodejs
+ *   Python → already present with sufficient version → use directly
+ *          → missing pip: ensurepip → package manager → uv
+ *          → version too old (e.g. 3.10 cannot install a package requiring 3.12): pull a standalone interpreter with uv
  *
- * 任何一步失败都返回结构化原因，由上层原样展示，不假装成功。
+ * Any failed step returns a structured reason, shown verbatim by the caller; never pretend success.
  */
 import { docker } from '../docker/engine.ts';
 import { versionAtLeast } from './catalog.ts';
 
 export interface EnsureOutcome {
   ok: boolean;
-  /** 逐条动作，写进任务步骤展示给用户 */
+  /** Individual actions, written into job steps and shown to the user */
   actions: string[];
   reason?: string;
   /**
-   * 走 uv 路线时给出的等价安装命令（例如 `uv tool install kimi-cli`）。
-   * 上层拿到它就替换掉原始的 `pip install ...`，因为 uv 装的解释器里没有全局 pip。
+   * Equivalent install command when taking the uv route (e.g. `uv tool install kimi-cli`).
+   * The caller uses it to replace the original `pip install ...`, because the interpreter installed by uv has no global pip.
    */
   pipCommand?: string;
 }
@@ -39,7 +39,7 @@ async function sh(
   return docker.exec(containerId, ['/bin/sh', '-c', script], { timeoutMs });
 }
 
-/** 探测容器里能不能下载（有没有 curl/wget） */
+/** Probe whether the container can download (has curl/wget) */
 async function hasDownloader(containerId: string): Promise<boolean> {
   const r = await sh(containerId, 'command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1', 15000);
   return r.exitCode === 0;
@@ -62,12 +62,12 @@ const DL_HELPER = [
 /* Node                                                               */
 /* ------------------------------------------------------------------ */
 
-/** 需要的 Node 主次版本。默认 22.19：Codex 与当前 Kimi 的 npm 包都要求 >= 22 */
+/** Required Node major/minor version. Default 22.19: both Codex and the current Kimi npm packages require >= 22 */
 const NODE_TARGET = '22.19.0';
 
 /**
- * 确保容器内有可用 Node（且版本不低于 min）。
- * 返回的 actions 会被写进任务步骤，用户能看到「补装了什么」。
+ * Ensure a usable Node exists in the container (with a version of at least min).
+ * The returned actions are written into job steps so the user can see "what was provisioned".
  */
 export async function ensureNode(containerId: string, min: string | undefined, log: Logger): Promise<EnsureOutcome> {
   const actions: string[] = [];
@@ -87,7 +87,7 @@ export async function ensureNode(containerId: string, min: string | undefined, l
     return { ok: true, actions: [`已有 Node ${nodeVer} / npm ${npmVer}`] };
   }
   if (nodeVer && !npmVer) {
-    // node 在但 npm 缺：极可能是精简镜像删了 npm，补装比换 node 轻
+    // Node present but npm missing: most likely a slim image removed npm; provisioning npm is lighter than replacing Node
     log('补装 npm', `检测到 Node ${nodeVer}，缺少 npm`);
     const addNpm = await sh(
       containerId,
@@ -108,7 +108,7 @@ export async function ensureNode(containerId: string, min: string | undefined, l
     };
   }
 
-  // Alpine / musl：官方 glibc tarball 跑不起来，走 apk
+  // Alpine / musl: the official glibc tarball won't run, use apk
   if (musl) {
     log('用 apk 安装 Node', 'Alpine/musl 镜像，官方 tarball 不适用');
     const r = await sh(containerId, 'apk add --no-cache nodejs npm', 420000);
@@ -136,7 +136,7 @@ export async function ensureNode(containerId: string, min: string | undefined, l
     `DEST="${dest}"`,
     'TMP=/tmp/anm-node.tar.gz',
     'GOT=0',
-    // 官方源优先，失败退回国内镜像，避免内网/跨境下载卡死
+    // Try the official source first, fall back to a domestic mirror on failure, to avoid internal-network/cross-border downloads hanging
     'for BASE in https://nodejs.org/dist https://npmmirror.com/mirrors/node; do',
     '  if anm_dl "$BASE/v$VER/node-v$VER-linux-$ARCH.tar.gz" "$TMP"; then GOT=1; echo "ANM_MIRROR=$BASE"; break; fi',
     '  echo "ANM_MIRROR_FAIL=$BASE"',
@@ -144,13 +144,13 @@ export async function ensureNode(containerId: string, min: string | undefined, l
     '[ "$GOT" = "1" ] || { echo ANM_DL_FAIL; exit 11; }',
     'mkdir -p "$DEST"',
     'tar -xzf "$TMP" -C "$DEST" --strip-components=1 || { echo ANM_TAR_FAIL; exit 12; }',
-    // 软链进 /usr/local/bin（通常排在 /usr/bin 之前，能盖住旧版本）
+    // Symlink into /usr/local/bin (usually ahead of /usr/bin in PATH, overriding older versions)
     'ln -sf "$DEST/bin/node" /usr/local/bin/node',
     'ln -sf "$DEST/bin/npm" /usr/local/bin/npm',
     'ln -sf "$DEST/bin/npx" /usr/local/bin/npx',
     'hash -r 2>/dev/null || true',
-    // 关键：默认 npm 前缀跟着 node 走，全局包会装进 $DEST/bin（不在 PATH）；
-    // 改成 /usr/local 后，npm install -g 的产物才会落到 /usr/local/bin
+    // Key point: by default the npm prefix follows node, so global packages go into $DEST/bin (not in PATH);
+    // after changing it to /usr/local, npm install -g outputs land in /usr/local/bin
     '"$DEST/bin/npm" config set prefix /usr/local --location=global >/dev/null 2>&1 || true',
     'rm -f "$TMP"',
     'echo "ANM_NODE_OK=$(node -v 2>/dev/null) npm=$(npm -v 2>/dev/null) prefix=$(npm config get prefix 2>/dev/null)"',
@@ -174,9 +174,9 @@ export async function ensureNode(containerId: string, min: string | undefined, l
 /* ------------------------------------------------------------------ */
 
 /**
- * 确保容器内有 python3 + pip，且版本不低于 min。
- * 注意：Kimi 已改为单二进制安装，不再需要 Python；
- * 这条路径留给用户自定义的 pip 安装命令（例如仍想装 PyPI 上的工具）。
+ * Ensure python3 + pip exist in the container, with a version of at least min.
+ * Note: Kimi now uses a single-binary install and no longer needs Python;
+ * this path is kept for user-supplied pip install commands (e.g. still wanting a tool from PyPI).
  */
 export async function ensurePython(
   containerId: string,
@@ -201,7 +201,7 @@ export async function ensurePython(
   const pyOk = !!pyRaw && versionAtLeast(pyRaw, min);
   if (pyOk && pipPath) return { ok: true, actions: [`已有 ${pyRaw} · pip ${pipPath}`] };
 
-  // 版本够但缺 pip：先试 ensurepip（不需要网络包管理器，最轻）
+  // Version sufficient but pip missing: try ensurepip first (no network package manager needed, lightest)
   if (pyOk && !pipPath) {
     log('补装 pip', 'Python 已就绪，只缺 pip');
     const e = await sh(containerId, 'python3 -m ensurepip --upgrade >/dev/null 2>&1 && echo OK', 120000);
@@ -222,7 +222,7 @@ export async function ensurePython(
     return { ok: false, actions, reason: 'Python 在，但 pip 补装失败（ensurepip 与包管理器都没成功）。' };
   }
 
-  // Python 缺失或版本过低
+  // Python missing or version too old
   const needNewer = !!pyRaw && !pyOk;
   log(
     needNewer ? `升级 Python（需 ≥ ${min}）` : '安装 Python',
@@ -230,7 +230,7 @@ export async function ensurePython(
   );
 
   if (!needNewer && pkgMgr) {
-    // 直接装系统 Python，最快
+    // Install the system Python directly, fastest
     const cmd =
       pkgMgr === 'apk'
         ? 'apk add --no-cache python3 py3-pip'
@@ -245,11 +245,11 @@ export async function ensurePython(
     if (check.exitCode === 0) {
       return { ok: true, actions: [...actions, check.output.trim().replace(/\n/g, ' · ')] };
     }
-    // 系统包管理器给的版本仍可能偏低，继续走 uv
+    // The version from the system package manager may still be too old; continue with uv
     actions.push(`${pkg} 装完仍不可用，转用 uv`);
   }
 
-  // 版本不够 / 没有包管理器：用 uv 拉一个独立解释器（uv 自带 CPython 下载，不动系统 Python）
+  // Version too old / no package manager: pull a standalone interpreter with uv (uv downloads its own CPython, leaving the system Python untouched)
   if (!(await hasDownloader(containerId))) {
     return {
       ok: false,
@@ -258,7 +258,7 @@ export async function ensurePython(
     };
   }
 
-  // 3.12 是当前主流 AI CLI 包（含已归档的 kimi-cli）的最低要求，低于它装了也用不了
+  // 3.12 is the minimum required by mainstream AI CLI packages (including the archived kimi-cli); older versions are unusable even if installed
   const uvVer = '3.12';
   log('用 uv 安装独立 Python', `目标 ${uvVer}（不影响系统 Python）`);
   const uvScript = [
@@ -283,7 +283,7 @@ export async function ensurePython(
     const uvV = r.output.match(/ANM_UV_OK=(.*)/)?.[1]?.trim() ?? '';
     const pyPath = r.output.match(/ANM_PY_OK=(.*)/)?.[1]?.trim() ?? '';
     actions.push('安装 uv', uvV, `uv python install ${uvVer}`, pyPath);
-    // uv 拉的解释器没有全局 pip，把安装命令换成 uv tool install（装到 ~/.local/bin）
+    // The interpreter pulled by uv has no global pip; replace the install command with uv tool install (installs into ~/.local/bin)
     return { ok: true, actions, pipCommand: pkg ? `uv tool install --python ${uvVer} ${pkg}` : undefined };
   }
   return {

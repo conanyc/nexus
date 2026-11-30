@@ -50,7 +50,7 @@ export function UsagePage({ navigate }: PageProps) {
         setBreakdown(b);
         setRecords(rec);
       } catch {
-        /* 错误由概览页统一提示，这里静默保留旧数据 */
+        /* Errors are reported centrally by the overview page; here we silently keep the old data */
       } finally {
         setLoading(false);
       }
@@ -62,7 +62,7 @@ export function UsagePage({ navigate }: PageProps) {
     void load(range, dim, offset);
   }, [range, dim, offset, load]);
 
-  // 网关有新请求时刷新当前视图
+  // Refresh the current view when the gateway has new requests
   useEffect(() => {
     const timer = setInterval(() => void load(range, dim, offset), 20_000);
     return () => clearInterval(timer);

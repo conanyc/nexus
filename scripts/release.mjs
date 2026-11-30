@@ -1,23 +1,24 @@
 #!/usr/bin/env node
 /**
- * Nexus 一键发布：打包 exe → 提交 → 打 tag → push → GitHub Release 上传
+ * Nexus one-click release: build exe → commit → tag → push → upload to GitHub Release
  *
- * 用法（Windows PowerShell）：
+ * Usage (Windows PowerShell):
  *   npm run release
  *   npm run release -- --dry-run
  *
- * Git Bash：
+ * Git Bash:
  *   npm run release -- --dry-run
  *
- * 选项：
- *   --dry-run       只预览每一步，不改任何状态、不联网发布
- *   --skip-publish  打包 + tag + push，但不创建 GitHub Release
- *   --no-commit     不自动提交工作区改动（要求工作区已干净）
- *   --notes "..."   自定义 Release 说明（也可用 RELEASE_NOTES 环境变量）
+ * Options:
+ *   --dry-run       Preview every step without changing state or publishing
+ *   --skip-publish  Build + tag + push, but skip creating the GitHub Release
+ *   --no-commit     Do not auto-commit working-tree changes (requires a clean tree)
+ *   --notes "..."   Custom Release notes (or use the RELEASE_NOTES env var)
  *
- * 凭证：优先读环境变量 GH_TOKEN；未设置时回落到 Git 凭据管理器
- * （`git credential fill`，即 GCM 中已登录的 github.com 账号）。
- * 凭证只在内存中使用，永不写入仓库任何文件。
+ * Credentials: prefers the GH_TOKEN env var; falls back to the Git credential
+ * manager (`git credential fill`, i.e. the github.com account already signed in
+ * via GCM) when unset. Credentials are used in memory only and never written
+ * to any file in the repo.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,7 +48,7 @@ function step(msg) {
   console.log(`\n[release] ${msg}`);
 }
 
-/** 从 Git 凭据管理器读取 github.com 的凭证（GCM / cache 等 helper） */
+/** Read github.com credentials from the Git credential manager (GCM / cache or another helper) */
 function ghTokenFromGit() {
   const r = spawnSync('git', ['credential', 'fill'], {
     cwd: ROOT,
@@ -62,19 +63,19 @@ function ghTokenFromGit() {
 
 let tokenCache;
 
-/** 凭证：优先 GH_TOKEN，其次 Git 凭据管理器；只解析一次并缓存 */
+/** Credentials: prefer GH_TOKEN, then the Git credential manager; resolve once and cache */
 function getToken() {
   if (tokenCache === undefined) tokenCache = process.env.GH_TOKEN || ghTokenFromGit();
   return tokenCache;
 }
 
-/** 凭证来源描述（用于日志，不含明文） */
+/** Credential source description (for logs, never contains the secret) */
 function tokenSource() {
   if (process.env.GH_TOKEN) return '环境变量 GH_TOKEN';
   return 'Git 凭据管理器（git credential fill）';
 }
 
-/** GitHub API 请求头 */
+/** GitHub API request headers */
 function ghHeaders() {
   return {
     Authorization: `Bearer ${getToken()}`,
@@ -84,14 +85,14 @@ function ghHeaders() {
   };
 }
 
-/** 只读 git 命令 */
+/** Read-only git command */
 function git(args) {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
   if (r.status !== 0) return null;
   return r.stdout.trim();
 }
 
-/** 会改变状态的 git 命令；dry-run 只打印 */
+/** State-changing git command; dry-run only prints */
 function gitMut(args) {
   const line = `git ${args.join(' ')}`;
   step(line);
@@ -100,7 +101,7 @@ function gitMut(args) {
   if (r.status !== 0) fail(`命令失败：${line}\n${r.stderr || r.stdout}`);
 }
 
-/** 外部命令；dry-run 只打印。清空 NODE_OPTIONS 规避本机 shim 注入 */
+/** External command; dry-run only prints. Clear NODE_OPTIONS to avoid local shim injection */
 function run(cmd, cmdArgs, extraEnv = {}) {
   const line = [cmd, ...cmdArgs].join(' ');
   step(line);
@@ -114,7 +115,7 @@ function run(cmd, cmdArgs, extraEnv = {}) {
 }
 
 async function main() {
-  // ---------- 预检 ----------
+  // ---------- Preflight ----------
   step('预检：版本、远端、tag、凭证、工作区');
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
@@ -141,7 +142,7 @@ async function main() {
     console.log(`  凭证来源 ${tokenSource()}（dry-run 不解析）`);
   }
 
-  // Windows 上若应用正在运行，回拷 exe 会被占用；提前拦截并给出人话提示
+  // On Windows, a running app locks the exe during copy-back; fail early with a clear message
   if (!DRY && process.platform === 'win32') {
     const tl = spawnSync('tasklist', [], { encoding: 'utf8' });
     if (tl.status === 0 && /Nexus\.exe/i.test(tl.stdout || '')) {
@@ -156,7 +157,7 @@ async function main() {
     );
   }
 
-  // 凭证预检：token 权限不足时立刻失败，避免白等一次完整打包
+  // Credential preflight: fail fast on insufficient permissions instead of waiting through a full build
   if (!DRY && !SKIP_PUBLISH) {
     step(`校验凭证权限（${tokenSource()}）`);
     const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers: ghHeaders() });
@@ -173,19 +174,19 @@ async function main() {
     }
   }
 
-  // ---------- 打包 ----------
+  // ---------- Build ----------
   step(`打包 exe（临时目录 ${path.relative(ROOT, TMP_OUT)}，避免文件锁）`);
   if (!DRY) {
     fs.rmSync(TMP_OUT, { recursive: true, force: true });
     fs.mkdirSync(TMP_OUT, { recursive: true });
-    // 打包时清掉 WorkBuddy 注入的 NODE_OPTIONS，并统一走 Electron 镜像
+    // Clear NODE_OPTIONS injected by WorkBuddy during the build, and use the Electron mirrors uniformly
     process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
     process.env.ELECTRON_BUILDER_BINARIES_MIRROR = 'https://npmmirror.com/mirrors/electron-builder-binaries/';
   }
   run('node', ['scripts/make-icon.mjs']);
   run('node', ['scripts/build.mjs']);
-  // --publish never：npm run release 会让 electron-builder 触发隐式发布，
-  // 这里由脚本自己创建 Release，必须关掉，否则打包结束后会先去调 GitHub API 而失败
+  // --publish never: npm run release would make electron-builder trigger an implicit publish.
+  // This script creates the Release itself, so it must be disabled or the build would call the GitHub API and fail
   run('node', [
     'node_modules/electron-builder/cli.js',
     '--config',
@@ -207,11 +208,11 @@ async function main() {
       fs.copyFileSync(path.join(TMP_OUT, name), path.join(ROOT, 'release', name));
       console.log(`  release/${name}`);
     }
-    // 在任何 git 操作前清掉临时目录，避免被 git add -A 收进去
+    // Remove the temp dir before any git operation so git add -A cannot pick it up
     fs.rmSync(TMP_OUT, { recursive: true, force: true });
   }
 
-  // ---------- 提交 / 打 tag / 推送 ----------
+  // ---------- Commit / tag / push ----------
   if (dirty && !NO_COMMIT) {
     gitMut(['add', '-A']);
     gitMut(['commit', '-m', `chore(release): ${tag}`]);

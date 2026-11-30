@@ -41,7 +41,7 @@ function parseRoute(hash: string): Route {
 }
 
 function Shell() {
-  // 语言变化 → 整棵树重渲染，tr() 才能覆盖所有页面与弹窗
+  // Language change → re-render the whole tree so tr() can cover all pages and dialogs
   useLang();
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
   const [overview, setOverview] = useState<Overview | null>(null);

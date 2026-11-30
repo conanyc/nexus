@@ -1,7 +1,7 @@
 import { tr, trt } from '../lib/i18n.ts';
 /**
- * 手写 SVG 图表：不引入图表库，保证与设计系统一致、体积为零。
- * 全部为静态渲染（无动画），数据通过 title/aria-label 可读。
+ * Hand-written SVG charts: no chart library, staying consistent with the design system and zero bundle size.
+ * All rendered statically (no animations); data is readable via title/aria-label.
  */
 import React from 'react';
 import { cn } from '../lib/cn.ts';
@@ -12,7 +12,7 @@ export interface SeriesPoint {
   b: number;
 }
 
-/** 堆叠柱状图：a = 输入 Token，b = 输出 Token。纯 div 实现，柱宽固定，不随容器拉伸 */
+/** Stacked bars: a = input tokens, b = output tokens. Pure div implementation, fixed bar width, does not stretch with the container */
 export function StackedBars({
   points,
   height = 168,
@@ -110,7 +110,7 @@ export function StackedBars({
   );
 }
 
-/** 单值折线（用于成本或延迟趋势） */
+/** Single-value line chart (for cost or latency trends) */
 export function Sparkline({
   values,
   height = 40,
@@ -136,7 +136,7 @@ export function Sparkline({
   );
 }
 
-/** 横向占比条：用于按容器/模型拆解 */
+/** Horizontal proportion bars: for breakdown by container/model */
 export function HBarList({
   rows,
   fmt,

@@ -1,13 +1,13 @@
 import { tr, trt } from '../lib/i18n.ts';
 /**
- * 基础 UI 原子组件。所有交互元素保持 32/36px 高度、8px 圆角、
- * 150ms 颜色过渡，不使用渐变/发光/阴影堆叠。
+ * Basic UI primitives. All interactive elements keep 32/36px heights, 8px border radius,
+ * and 150ms color transitions, with no gradients/glows/stacked shadows.
  */
 import React, { useId, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { cn } from '../lib/cn.ts';
 
-/* ----------------------------- 容器 ----------------------------- */
+/* ----------------------------- Containers ----------------------------- */
 
 export function Panel({
   children,
@@ -43,7 +43,7 @@ export function PanelHead({
   );
 }
 
-/* ----------------------------- 按钮 ----------------------------- */
+/* ----------------------------- Buttons ----------------------------- */
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 type Size = 'sm' | 'md';
@@ -99,7 +99,7 @@ export function IconButton({
   );
 }
 
-/* ----------------------------- 状态徽章 ----------------------------- */
+/* ----------------------------- Status Badges ----------------------------- */
 
 export type Tone = 'ok' | 'warn' | 'err' | 'info' | 'muted' | 'accent';
 
@@ -137,7 +137,7 @@ export function Badge({
   );
 }
 
-/* ----------------------------- 数值展示 ----------------------------- */
+/* ----------------------------- Number Display ----------------------------- */
 
 export function Stat({
   label,
@@ -161,7 +161,7 @@ export function Stat({
   );
 }
 
-/* ----------------------------- 空状态 ----------------------------- */
+/* ----------------------------- Empty States ----------------------------- */
 
 export function EmptyState({
   icon,
@@ -186,7 +186,7 @@ export function EmptyState({
   );
 }
 
-/* ----------------------------- 骨架屏 ----------------------------- */
+/* ----------------------------- Skeletons ----------------------------- */
 
 export function Skeleton({ className }: { className?: string }) {
   return <div className={cn('skeleton rounded-md', className)} aria-hidden="true" />;
@@ -202,7 +202,7 @@ export function SkeletonRows({ rows = 4 }: { rows?: number }) {
   );
 }
 
-/* ----------------------------- 表单 ----------------------------- */
+/* ----------------------------- Forms ----------------------------- */
 
 export function Field({
   label,
@@ -217,7 +217,7 @@ export function Field({
   children: React.ReactNode;
   htmlFor?: string;
 }) {
-  // 自动生成 id 并注入子控件，保证 label 与输入框/下拉关联（读屏可访问）
+  // Auto-generate an id and inject it into the child control so the label is associated with the input/select (screen-reader accessible)
   const autoId = React.useId();
   const id = htmlFor || autoId;
   const child = React.isValidElement(children)
@@ -253,15 +253,15 @@ export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
   return <textarea {...props} className={cn(inputClass, 'font-mono leading-5', props.className)} />;
 }
 
-/** 下拉箭头用内联 SVG 背景绘制：保留原生 select 的键盘/读屏能力，同时补回 appearance-none 去掉的箭头 */
+/** Draw the select arrow as an inline SVG background: keeps native select keyboard/screen-reader support while restoring the arrow removed by appearance-none */
 const selectArrow =
   "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23747d8a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")";
 
 /**
- * 原生 select 的垂直排布必须自成一套：h-8(32px) - 上下边框(2px) = 30px 内容区，
- * line-height 锁定 30px、上下 padding 归零，文字才会完整居中。
- * 之前复用 inputClass 的 py-2，再被调用方 h-7 压到 28px，内容区只剩 10px，
- * 于是「跟随提供商默认」这类文字被裁掉下半截。
+ * Native select vertical layout must be self-contained: h-8 (32px) - top/bottom borders (2px) = 30px content area,
+ * with line-height locked at 30px and vertical padding zeroed for the text to be perfectly centered.
+ * Previously we reused inputClass's py-2, then callers squeezed it to 28px with h-7, leaving only 10px of content area,
+ * so text like "Follow provider default" was clipped at the bottom.
  */
 const selectClass =
   'h-8 w-full appearance-none rounded-md border border-line bg-canvas pr-8 pl-3 text-[13px] leading-[30px] text-ink transition-colors duration-150 hover:border-line-strong focus:border-accent focus:outline-none';
@@ -318,7 +318,7 @@ export function Toggle({
   );
 }
 
-/* ----------------------------- 复制 ----------------------------- */
+/* ----------------------------- Copy ----------------------------- */
 
 export function CopyButton({ value, label = tr("复制") }: { value: string; label?: string }) {
   const [done, setDone] = useState(false);
@@ -340,7 +340,7 @@ export function CopyButton({ value, label = tr("复制") }: { value: string; lab
   );
 }
 
-/* ----------------------------- 代码块 ----------------------------- */
+/* ----------------------------- Code Blocks ----------------------------- */
 
 export function CodeBlock({ code, title }: { code: string; title?: string }) {
   return (
@@ -358,7 +358,7 @@ export function CodeBlock({ code, title }: { code: string; title?: string }) {
   );
 }
 
-/* ----------------------------- 键值行 ----------------------------- */
+/* ----------------------------- Key-Value Rows ----------------------------- */
 
 export function KV({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) {
   return (

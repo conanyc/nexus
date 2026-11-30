@@ -5,7 +5,7 @@ import { Button, IconButton } from './ui.tsx';
 import { cn } from '../lib/cn.ts';
 
 /**
- * 模态框：使用原生 <dialog>，天然具备焦点陷阱、Esc 关闭与惰性背景。
+ * Modal dialog: uses the native <dialog>, which provides focus trapping, Esc-to-close, and an inert backdrop.
  */
 export function Dialog({
   open,
@@ -63,7 +63,7 @@ export function Dialog({
   );
 }
 
-/** 破坏性操作确认（对应 AlertDialog 语义） */
+/** Destructive-action confirmation (AlertDialog semantics) */
 export function ConfirmDialog({
   open,
   onClose,

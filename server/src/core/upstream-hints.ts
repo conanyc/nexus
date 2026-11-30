@@ -1,19 +1,19 @@
 /**
- * 上游鉴权错误 → 人话解释
+ * Upstream auth errors → plain-language explanations
  *
- * 背景：千帆同一把 Key 在不同产品线之间不通用，填错卡片时上游返回的是
- * 「401 + 一个错误码」，光看状态码只能猜。这些错误码是实测确认过的，
- * 直接映射成「该怎么做」，比「检查是不是拿错了 Key」有用得多。
+ * Background: Qianfan keys are not interchangeable across product lines. When a key is entered in the wrong card, the upstream returns
+ * "401 + an error code"; the status code alone only allows guesswork. These error codes have been confirmed through testing,
+ * so mapping them directly to "what to do" is far more useful than "check whether you used the wrong key".
  *
- * 只收实测确认过的码，不臆测厂商没公开的码。
+ * Only codes confirmed through testing are included; do not guess codes the vendor has not published.
  */
 
 export interface KnownHint {
-  /** 人话解释，直接展示给用户 */
+  /** Plain-language explanation, shown directly to the user */
   hint: string;
   /**
-   * 该把 Key 改填到哪个内置方案（preset key）。
-   * 有值时界面给一个一键迁移按钮，而不是让用户自己去「新增提供商」里找。
+   * Which built-in plan to move the key to (preset key).
+   * When set, the UI shows a one-click migration button instead of making the user search in "Add provider".
    */
   suggestPreset?: string;
 }
@@ -47,7 +47,7 @@ const KNOWN: KnownCode[] = [
   },
 ];
 
-/** 在响应体里找已知错误码，返回可执行的解释；没有命中返回 null */
+/** Find a known error code in the response body and return an actionable explanation; return null if none matches */
 export function explainUpstreamAuthError(bodyText: string): KnownHint | null {
   if (!bodyText) return null;
   for (const k of KNOWN) {
@@ -56,7 +56,7 @@ export function explainUpstreamAuthError(bodyText: string): KnownHint | null {
   return null;
 }
 
-/** 从响应体里尽量取出错误码，用于日志与排障展示 */
+/** Extract an error code from the response body where possible, for logs and troubleshooting display */
 export function upstreamErrorCode(bodyText: string): string | null {
   for (const k of KNOWN) {
     if (bodyText.includes(k.code)) return k.code;

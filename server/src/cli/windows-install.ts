@@ -1,6 +1,6 @@
 /**
- * Windows 本机的 CLI 安装任务。
- * 步骤与容器版对齐（检测 → 依赖 → 安装 → 配置 → 校验），命令走 PowerShell。
+ * CLI install job for the local Windows machine.
+ * Steps mirror the container version (detect → dependencies → install → configure → verify), with commands run via PowerShell.
  */
 import { getTool, parseProbe, versionAtLeast } from './catalog.ts';
 import { addJob, emitJob, type Job, type JobStep } from './jobs.ts';
@@ -42,7 +42,7 @@ export async function installWindowsCli(nodeId: string, toolId: string): Promise
 
   void (async () => {
     try {
-      /* 1. 环境检测 */
+      /* 1. Environment detection */
       const envStep = begin('检测 Windows 环境');
       const probe0 = await powershell(WINDOWS_PROBE_SCRIPT, 30000);
       const self = parseProbe(tool, probe0.output, null, '');
@@ -59,7 +59,7 @@ export async function installWindowsCli(nodeId: string, toolId: string): Promise
           .join(' · '),
       );
 
-      /* 2. 依赖检查：本机不做自动补装（避免改用户系统），缺失时给出明确指引 */
+      /* 2. Dependency check: no automatic installation on the host (to avoid modifying the user's system); give clear guidance when missing */
       if (tool.requiresRuntime !== 'none') {
         const rtStep = begin(`检查 ${tool.requiresRuntime === 'node' ? 'Node.js / npm' : 'Python'} 运行时`);
         const ok = tool.requiresRuntime === 'node'
@@ -84,12 +84,12 @@ export async function installWindowsCli(nodeId: string, toolId: string): Promise
         finish(rtStep, 'skipped', `${tool.name} 为单二进制分发，不需要 Node / Python`);
       }
 
-      /* 3. 已安装检查 */
+      /* 3. Already-installed check */
       const checkStep = begin('检查是否已安装');
       const installed = self.installed;
       finish(checkStep, 'success', installed ? `已存在 ${self.binPath}` : '未安装');
 
-      /* 4. 安装（失败自动换下一种安装源） */
+      /* 4. Install (automatically tries the next install source on failure) */
       if (!installed) {
         const attempts = await windowsCliService.installCommand(toolId);
         for (let i = 0; i < attempts.length; i++) {
@@ -109,12 +109,12 @@ export async function installWindowsCli(nodeId: string, toolId: string): Promise
         finish(skip, 'skipped', `已安装 ${self.binPath}，跳过`);
       }
 
-      /* 5. 配置 */
+      /* 5. Configure */
       const cfgStep = begin('接入网关配置');
       const cfg = await windowsCliService.configure(nodeId, toolId);
       finish(cfgStep, 'success', cfg.detail);
 
-      /* 6. 校验 */
+      /* 6. Verify */
       const verifyStep = begin('校验可执行与配置');
       const v = await windowsCliService.verify(toolId);
       const probeAfter = await windowsCliService.probe(nodeId);

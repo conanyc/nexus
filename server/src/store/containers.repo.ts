@@ -1,5 +1,5 @@
 /**
- * 容器运行期状态的持久化（纳管标记、CLI 状态、虚拟 Key）。
+ * Persistence of container runtime state (managed flag, CLI status, virtual key).
  */
 import { db, nowIso } from '../db.ts';
 import type { AnmContainer, CliStatus, ContainerStatus } from '../domain/types.ts';
@@ -20,7 +20,7 @@ interface Row {
   created_at: string;
 }
 
-/** 容器级模型覆盖的反序列化：坏数据按空处理，不让一条脏 JSON 卡住整个列表 */
+/** Deserialize per-container model overrides: treat bad data as empty so one dirty JSON cannot block the whole list */
 function parseOverrides(raw: string | null): AnmContainer['modelOverrides'] {
   if (!raw) return {};
   try {
@@ -56,7 +56,7 @@ function toDomain(r: Row): AnmContainer {
   };
 }
 
-/** 虚拟 Key 生成规则（设计文档 3.2）：nm_<container_id 前 8 位> */
+/** Virtual key generation rule (design doc 3.2): nm_<first 8 chars of container_id> */
 export function virtualKeyFor(containerId: string): string {
   return `nm_${containerId.slice(0, 8)}`;
 }
@@ -77,7 +77,7 @@ export const containersRepo = {
     return rows.map(toDomain);
   },
 
-  /** 以 Docker 事实为准 upsert，保留纳管状态与 CLI 状态 */
+  /** Upsert based on Docker facts, preserving managed status and CLI status */
   upsert(input: { id: string; name: string; image: string; nodeId: string; createdAt: string }): AnmContainer {
     const existing = this.get(input.id);
     if (!existing) {
@@ -136,7 +136,7 @@ export const containersRepo = {
     db.prepare('DELETE FROM containers WHERE id = ?').run(id);
   },
 
-  /** 把 docker 侧的运行状态叠加到领域对象上 */
+  /** Overlay the runtime status from Docker onto the domain object */
   withRuntimeStatus(c: AnmContainer, status: ContainerStatus): AnmContainer {
     return { ...c, status };
   },

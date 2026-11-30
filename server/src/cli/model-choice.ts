@@ -1,9 +1,9 @@
 /**
- * 模型选择决策：容器级覆盖 > 提供商默认模型 > 别名推断。
+ * Model selection decision: container-level override > provider default model > alias inference.
  *
- * 背景：以前没有"默认模型"概念，后端在配置注入时取每张卡的 aliases[0]，
- * 导致同一厂商的多个容器只能钉到同一个模型。现在把决策收敛到这里，
- * 容器版（service.ts）与 Windows 本机版（windows-service.ts）共用一套优先级。
+ * Background: there used to be no "default model" concept, and the backend took aliases[0] from each card during config injection,
+ * so multiple containers on the same vendor could only be pinned to one model. The decision is now centralized here,
+ * with the container version (service.ts) and the Windows local version (windows-service.ts) sharing one priority order.
  */
 import { providersStore } from '../config/store.ts';
 import { findPreset } from '../config/presets.ts';
@@ -12,17 +12,17 @@ import type { EndpointProtocol, ModelProvider } from '../domain/types.ts';
 export interface ModelOption {
   providerId: string;
   providerName: string;
-  /** 真实模型名（写进 CLI 配置的就是它） */
+  /** Real model name (this is what gets written into the CLI config) */
   model: string;
-  /** 界面展示名（别名或有中文标注的预设名） */
+  /** UI display name (an alias or a preset name with a Chinese annotation) */
   label: string;
-  /** 是否为该提供商的默认模型 */
+  /** Whether this is the provider's default model */
   isDefault: boolean;
   hasKey: boolean;
   simulated: boolean;
 }
 
-/** 单张卡的默认模型：显式勾选 > 第一个别名 > 预设第一个模型 */
+/** Default model for a single card: explicit selection > first alias > first preset model */
 export function providerDefaultModel(p: ModelProvider): string | null {
   if (p.defaultModel?.trim()) return p.defaultModel.trim();
   const fromAlias = p.aliases.find((a) => a.realModel)?.realModel;
@@ -31,8 +31,8 @@ export function providerDefaultModel(p: ModelProvider): string | null {
 }
 
 /**
- * 列出某协议下所有可勾选的模型，供容器详情页下拉。
- * 有真实 Key 的卡排前面，同卡内默认模型排前面。
+ * List all selectable models for a protocol, for the container detail page dropdown.
+ * Cards with a real Key come first; within a card, the default model comes first.
  */
 export function modelOptions(need: EndpointProtocol): ModelOption[] {
   const out: ModelOption[] = [];
@@ -69,7 +69,7 @@ export function modelOptions(need: EndpointProtocol): ModelOption[] {
   return out;
 }
 
-/** 找到拥有某真实模型的提供商；优先有真实 Key 的，其次模拟卡 */
+/** Find the provider that owns a given real model; prefer one with a real Key, then a simulated card */
 export function findModelOwner(model: string, need: EndpointProtocol): ModelProvider | null {
   const all = providersStore.list().filter(
     (p) =>
@@ -82,7 +82,7 @@ export function findModelOwner(model: string, need: EndpointProtocol): ModelProv
   return all.find((p) => p.hasKey && !p.simulated) ?? all[0] ?? null;
 }
 
-/** 容器 modelOverrides 的键就是 CLI id，这里做一次窄化，避免 string 索引污染 */
+/** The keys of container modelOverrides are CLI ids; narrow them here to avoid string-index pollution */
 export function overrideOf(
   overrides: Record<string, string | undefined> | undefined,
   toolId: string,

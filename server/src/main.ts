@@ -1,7 +1,7 @@
 /**
- * Nexus 启动入口
- *  - 管理面：REST + SSE + 静态站点（127.0.0.1）
- *  - 代理面：AI Gateway（对容器可达的地址，默认 0.0.0.0）
+ * Nexus startup entry point
+ *  - Admin plane: REST + SSE + static site (127.0.0.1)
+ *  - Proxy plane: AI Gateway (address reachable by containers, default 0.0.0.0)
  */
 import { providersStore } from './config/store.ts';
 import { discovery } from './discovery/service.ts';
@@ -14,12 +14,12 @@ import { pruneOldData } from './db.ts';
 
 const settings = loadSettings();
 
-// 1. 数据准备
+// 1. Data preparation
 pruneOldData(90);
 providersStore.seed();
 providersStore.ensurePresets();
 
-// 2. 自动探测（新纳管的运行中容器）
+// 2. Auto-probe (newly managed running containers)
 const probing = new Set<string>();
 discovery.onManagedRunning = (c) => {
   if (!loadSettings().autoProbe || probing.has(c.id)) return;
@@ -30,17 +30,17 @@ discovery.onManagedRunning = (c) => {
     .finally(() => probing.delete(c.id));
 };
 
-// 3. 代理面
+// 3. Proxy plane
 await gateway.start();
 
-// 4. 管理面
+// 4. Admin plane
 const api = createApiServer();
 await new Promise<void>((resolve, reject) => {
   api.once('error', reject);
   api.listen(settings.apiPort, '127.0.0.1', () => resolve());
 });
 
-// 5. 节点发现
+// 5. Node discovery
 await discovery.start();
 
 const line = (s = '') => process.stdout.write(`${s}\n`);

@@ -1,6 +1,6 @@
 /**
- * 管理面 HTTP API（REST + SSE），同时托管前端静态资源。
- * 仅监听 127.0.0.1，避免把管理面暴露到局域网。
+ * Management-plane HTTP API (REST + SSE), also hosting the frontend static assets.
+ * Listens only on 127.0.0.1 to avoid exposing the management plane to the LAN.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -26,9 +26,9 @@ import { createBackup, queryLogs, restoreBackup, versionInfo } from './system.ts
 import type { Settings } from '../domain/types.ts';
 
 /**
- * 前端静态资源目录。
- * 桌面版（Electron）由主进程通过 ANM_WEB_DIST 指向 resources/web；
- * 源码运行时回退到仓库内 web/dist。
+ * Frontend static asset directory.
+ * In the desktop (Electron) build, the main process points ANM_WEB_DIST at resources/web;
+ * when running from source, it falls back to web/dist in the repository.
  */
 const WEB_DIST = process.env.ANM_WEB_DIST
   ? path.resolve(process.env.ANM_WEB_DIST)
@@ -80,7 +80,7 @@ function serveStatic(res: http.ServerResponse, pathname: string): boolean {
   return true;
 }
 
-/** 概览聚合：一次请求拿齐首屏数据，减少往返 */
+/** Overview aggregation: fetch all first-screen data in one request to reduce round trips */
 function overview() {
   const containers = discovery.listContainers();
   const managed = containers.filter((c) => c.managed);
@@ -104,7 +104,7 @@ function overview() {
   };
 }
 
-/** 生成演示流量：真正打网关本地端口，走完整鉴权 → 计量 → 落库链路 */
+/** Generate demo traffic: actually hit the gateway's local port, exercising the full auth → metering → persistence chain */
 async function generateDemoTraffic(count = 6): Promise<{ sent: number; failures: string[] }> {
   const targets = discovery.listContainers().filter((c) => c.managed && c.virtualKey);
   if (!targets.length) throw new Error('还没有已纳管的容器，请先在「容器」页纳管一个运行中的容器');
@@ -144,7 +144,7 @@ async function testProvider(id: string): Promise<{
   ok: boolean;
   message: string;
   latencyMs: number;
-  /** 全部端点都因「Key 放错方案」失败时，给出该改填到哪个方案 */
+  /** When all endpoints fail because the "Key was entered in the wrong plan", indicate which plan it should go in */
   suggestPreset?: string;
   endpoints: ProbeResult[];
 }> {
@@ -164,8 +164,8 @@ async function testProvider(id: string): Promise<{
   let model = probeModelFor(p);
   let results = await Promise.all(p.endpoints.map((ep) => probeEndpoint(ep, key, model)));
 
-  // 别名指向的模型可能不在套餐放行名单里（千帆 Token Plan 尤其如此）。
-  // 这种情况不能把「模型不在套餐内」误报成「Key 有问题」——换预设里的模型重探一次。
+  // The model an alias points to may not be on the plan's allowlist (especially true for Qianfan Token Plan).
+  // In that case, do not misreport "model not in plan" as "Key problem" — retry with a model from the preset.
   const modelRejected = results.some((r) => r.code === 'token_plan_person_model_not_supported');
   const fallbackModel = preset?.models[0]?.id;
   if (modelRejected && fallbackModel && fallbackModel !== model) {
@@ -177,13 +177,13 @@ async function testProvider(id: string): Promise<{
   const failed = results.filter((r) => !r.ok);
   const ok = passed.length > 0;
 
-  // 「Key 放错方案」是有共性的失败：所有失败端点都指向同一个目标方案时才给建议
+  // "Key in the wrong plan" is a common failure: only suggest when all failed endpoints point to the same target plan
   const targets = [...new Set(failed.map((r) => r.suggestPreset).filter(Boolean))] as string[];
   const suggestPreset = !ok && targets.length === 1 && targets[0] !== p.presetKey ? targets[0] : undefined;
 
   return {
     ok,
-    // 汇总只说结论，细节交给逐端点列表，避免同一句提示重复三遍
+    // The summary states only the conclusion; details go in the per-endpoint list, avoiding the same hint three times
     message: ok
       ? `${passed.length}/${results.length} 个端点可达（探测模型 ${model}）`
       : `${failed.length}/${results.length} 个端点不通`,
@@ -194,11 +194,11 @@ async function testProvider(id: string): Promise<{
 }
 
 /**
- * 把 Key 从一张卡片搬到另一个内置方案。
+ * Move a Key from one card to another built-in plan.
  *
- * 起因：千帆三个产品线的 Key 互不通用，用户把套餐 Key 填进按量付费卡片后，
- * 光靠提示语让人自己去「新增提供商」里再建一条，容易觉得「软件坏了」。
- * 这里做成一次服务端搬迁：Key 不解密到前端，也不写进任何日志。
+ * Background: Qianfan's three product lines use mutually incompatible Keys. When a user enters a plan Key
+ * in a pay-as-you-go card, merely telling them to create another entry under "Add provider" makes it feel like "the software is broken".
+ * This performs a server-side migration: the Key is never decrypted to the frontend nor written to any log.
  */
 function moveKeyToPreset(
   id: string,
@@ -211,7 +211,7 @@ function moveKeyToPreset(
   if (!preset) throw new Error('目标方案不存在');
   if (src.presetKey === presetKey) throw new Error('这张卡片已经是目标方案了');
 
-  // 优先用界面上刚输入、还没保存的 Key；没有就用已存的
+  // Prefer the Key just entered in the UI but not yet saved; otherwise use the stored one
   const key = (typedKey ?? '').trim() || providersStore.realKey(id);
   if (!key) throw new Error('这张卡片没填真实 Key，没有可迁移的内容');
 
@@ -225,7 +225,7 @@ function moveKeyToPreset(
     targetId = existing.id;
     targetName = existing.name;
     if (existing.hasKey) {
-      // 目标卡片已经有 Key：不覆盖，只清源卡片，避免把用户另一把有效 Key 冲掉
+      // The target card already has a Key: do not overwrite it; only clear the source card, so another valid Key of the user's is not lost
       keyMoved = false;
     } else {
       providersStore.update(existing.id, { apiKey: key });
@@ -243,7 +243,7 @@ function moveKeyToPreset(
     created = true;
   }
 
-  // 源卡片退回模拟上游，避免以后误用
+  // Revert the source card to mock upstream to avoid future misuse
   providersStore.update(id, { apiKey: '' });
   logActivity('success', 'config', `Key 已从「${src.name}」改填到「${targetName}」`);
   return { ok: true, targetId, targetName, created, keyMoved, sourceId: id };
@@ -282,7 +282,7 @@ export function createApiServer(): http.Server {
           return;
         }
 
-        // ---- 基础 ----
+        // ---- Basic ----
         if (url.pathname === '/api/health') return json(res, 200, { ok: true, ts: new Date().toISOString() });
         if (url.pathname === '/api/overview') return json(res, 200, overview());
         if (url.pathname === '/api/cli-catalog') return json(res, 200, CLI_TOOLS);
@@ -301,14 +301,14 @@ export function createApiServer(): http.Server {
           ]);
         }
         if (url.pathname === '/api/jobs') return json(res, 200, listJobs());
-        // 某协议下可勾选的模型清单（容器详情页按 CLI 选模型用）
+        // Selectable models for a protocol (used by the container detail page to choose a model per CLI)
         if (url.pathname === '/api/models' && method === 'GET') {
           const protocol = q.get('protocol') ?? 'anthropic';
           const need = protocol === 'openai' ? 'openai' : protocol === 'codex' || protocol === 'responses' ? 'responses' : 'anthropic';
           return json(res, 200, modelOptions(need));
         }
 
-        // ---- 容器 ----
+        // ---- Containers ----
         if (seg[1] === 'containers') {
           if (seg.length === 2) return json(res, 200, discovery.listContainers());
           const id = seg[2];
@@ -317,10 +317,10 @@ export function createApiServer(): http.Server {
 
           if (seg.length === 3 && method === 'GET') {
             let inspect = null;
-            // 本机节点没有 Docker inspect，构造同形状的数据让详情页无需分支渲染
+            // The local node has no Docker inspect; construct data of the same shape so the detail page needs no branch rendering
             if (id === LOCAL_WINDOWS_ID) {
               const os = await import('node:os');
-              // 形状对齐 docker.inspect() 的原始返回，下面统一映射成前端结构
+              // Shape matches the raw return of docker.inspect(); mapped below into the frontend structure uniformly
               inspect = {
                 Id: LOCAL_WINDOWS_ID,
                 Name: `/${os.hostname()}`,
@@ -334,7 +334,7 @@ export function createApiServer(): http.Server {
               try {
                 inspect = await docker.inspect(id);
               } catch {
-                /* 容器可能已删除 */
+                /* Container may have been deleted */
               }
             }
             return json(res, 200, {
@@ -371,8 +371,8 @@ export function createApiServer(): http.Server {
             return json(res, 200, await cliService.gatewayCheck(id));
           }
 
-          // 容器级模型覆盖：按 CLI 分别指定真实模型名，传 null / 空串表示恢复默认。
-          // 保存后需对该 CLI 点「重新配置」才会写进容器内配置文件。
+          // Container-level model overrides: specify a real model name per CLI; pass null / empty string to restore the default.
+          // After saving, click "Reconfigure" for that CLI to write it into the container's config file.
           if (seg[3] === 'models' && method === 'PATCH') {
             const b = await readJson(req);
             const cur = containersRepo.get(id);
@@ -418,15 +418,15 @@ export function createApiServer(): http.Server {
           return json(res, 404, { error: '未知的容器接口' });
         }
 
-        // ---- 任务 ----
+        // ---- Jobs ----
         if (seg[1] === 'jobs' && seg[2]) {
           const job = getJob(seg[2]);
           return job ? json(res, 200, job) : json(res, 404, { error: '任务不存在' });
         }
 
-        // ---- 提供商 ----
+        // ---- Providers ----
         if (seg[1] === 'providers') {
-          // 内置预设：界面靠它给出 URL 与模型清单
+          // Built-in presets: the UI relies on them for URLs and model lists
           if (seg.length === 3 && seg[2] === 'presets' && method === 'GET') return json(res, 200, PRESETS);
           if (seg.length === 2) {
             if (method === 'GET') return json(res, 200, providersStore.list());
@@ -460,7 +460,7 @@ export function createApiServer(): http.Server {
             }
           }
           if (seg[3] === 'test' && method === 'POST') return json(res, 200, await testProvider(id));
-          // 把 Key 搬到另一个内置方案（Key 放错卡片时的一键修法）
+          // Move the Key to another built-in plan (one-click fix when the Key is in the wrong card)
           if (seg[3] === 'move-preset' && method === 'POST') {
             const b = await readJson(req);
             const target = typeof b.presetKey === 'string' ? b.presetKey : '';
@@ -474,7 +474,7 @@ export function createApiServer(): http.Server {
               const provider = providersStore.get(id);
               if (!provider) return json(res, 404, { error: '提供商不存在' });
 
-              // 从内置预设选模型：模型名与价格都不用用户填
+              // Choose a model from a built-in preset: the user need not enter the model name or prices
               const preset = findPreset(provider.presetKey);
               const modelId = typeof b.modelId === 'string' ? b.modelId : '';
               const pm = modelId ? findPresetModel(preset, modelId) : null;
@@ -506,7 +506,7 @@ export function createApiServer(): http.Server {
           return json(res, 404, { error: '未知的提供商接口' });
         }
 
-        // ---- 网关 ----
+        // ---- Gateway ----
         if (seg[1] === 'gateway') {
           if (seg.length === 2) return json(res, 200, { ...gateway.status(), requests: gateway.recentRequests(50) });
           if (seg[2] === 'requests') return json(res, 200, gateway.recentRequests(Number(q.get('limit') ?? 50)));
@@ -517,7 +517,7 @@ export function createApiServer(): http.Server {
           }
         }
 
-        // ---- 用量 ----
+        // ---- Usage ----
         if (seg[1] === 'usage') {
           const range = q.get('range') ?? '7d';
           if (seg[2] === 'summary') return json(res, 200, usageRepo.summary(range));
@@ -547,13 +547,13 @@ export function createApiServer(): http.Server {
           if (seg[2] === 'containers') return json(res, 200, usageRepo.recentContainers());
         }
 
-        // ---- 活动 ----
+        // ---- Activity ----
         if (seg[1] === 'activity') {
           const limit = Math.min(Number(q.get('limit') ?? 50), 200);
           return json(res, 200, db.prepare('SELECT * FROM activity ORDER BY id DESC LIMIT ?').all(limit));
         }
 
-        // ---- 设置 ----
+        // ---- Settings ----
         if (seg[1] === 'settings') {
           if (method === 'GET') return json(res, 200, { ...loadSettings(), dataDir: paths.root });
           if (method === 'PATCH') {
@@ -564,7 +564,7 @@ export function createApiServer(): http.Server {
           }
         }
 
-        // ---- 系统：版本 / 日志 / 备份 / 恢复 ----
+        // ---- System: version / logs / backup / restore ----
         if (url.pathname === '/api/system/version' && method === 'GET') {
           return json(res, 200, versionInfo());
         }
@@ -587,7 +587,7 @@ export function createApiServer(): http.Server {
           return json(res, 200, result);
         }
 
-        // ---- 维护 ----
+        // ---- Maintenance ----
         if (url.pathname === '/api/demo/traffic' && method === 'POST') {
           const b = await readJson(req);
           return json(res, 200, await generateDemoTraffic(Number(b.count ?? 6)));
@@ -608,7 +608,7 @@ export function createApiServer(): http.Server {
     })();
   });
 
-  // SSE 长连接不设超时
+  // No timeout for long-lived SSE connections
   server.setTimeout(0);
   server.keepAliveTimeout = 65_000;
   return server;

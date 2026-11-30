@@ -1,11 +1,11 @@
 /**
- * Windows 本机 CLI 生命周期。
+ * Windows local CLI lifecycle.
  *
- * 与容器版（service.ts）平行实现，共用 catalog 里的配置生成纯函数与上游选择逻辑，
- * 但所有命令走 PowerShell（见 nodes/local-windows.ts）。
+ * Parallel implementation of the container version (service.ts), sharing catalog's pure config-generation functions and upstream selection logic,
+ * but all commands run via PowerShell (see nodes/local-windows.ts).
  *
- * 环境变量不写系统/用户级 Environment（那需要重开终端才生效，还会污染用户机器），
- * Claude / Codex / Kimi 全部写各自的配置文件，Claude 走 settings.json 的 env 字段。
+ * Environment variables are not written to the system/user-level Environment (needs terminal restart and pollutes the user machine);
+ * Claude / Codex / Kimi all write to their own config files, with Claude using settings.json's env field.
  */
 import type { ProbeResult } from './catalog.ts';
 import { fileConfigOf, getTool, mergeClaudeSettings, parseProbe, versionAtLeast } from './catalog.ts';
@@ -24,14 +24,14 @@ import {
 import { containersRepo, virtualKeyFor } from '../store/containers.repo.ts';
 import type { AnmContainer, CliStatus, EndpointProtocol, ModelProvider } from '../domain/types.ts';
 
-/** PowerShell 探测脚本：输出与容器版 PROBE_SCRIPT 相同的 ANM|/ANMV|/ANMO| 格式 */
+/** PowerShell probe script: outputs the same ANM|/ANMV|/ANMO| format as the container version's PROBE_SCRIPT */
 export const WINDOWS_PROBE_SCRIPT = [
   '$ErrorActionPreference = "SilentlyContinue"',
   'function Loc($n) { $c = Get-Command $n -ErrorAction SilentlyContinue; if ($c) { $c.Source } else { "" } }',
   'foreach ($b in @("claude","codex","kimi","node","npm","python","python3","pip","pip3","uv","curl")) {',
   '  Write-Output ("ANM|" + $b + "|" + (Loc $b))',
   '}',
-  // 单二进制工具装在自己目录、PATH 未刷新时也要认出来
+  // Recognize single-binary tools installed in their own directory even when PATH has not been refreshed
   '$homeBins = @("$env:USERPROFILE\\.claude\\local\\claude.exe", "$env:LOCALAPPDATA\\Programs\\claude\\claude.exe", "$env:USERPROFILE\\AppData\\Roaming\\npm\\claude.cmd", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.exe", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.cmd")',
   'foreach ($p in $homeBins) { if (Test-Path $p) { $n = [IO.Path]::GetFileNameWithoutExtension($p); Write-Output ("ANM|" + $n + "|" + $p) } }',
   'Write-Output ("ANMV|node|" + (node -v 2>$null))',
@@ -100,14 +100,14 @@ async function pickLiveUpstream(need: EndpointProtocol, targetModel?: string | n
 }
 
 /**
- * 把任意字符串安全塞进 PowerShell 脚本：UTF-8 base64 + FromBase64String。
- * 直接拼字符串字面量会被 $、`、中文引号破坏（实测报 MissingEndParenthesisInMethodCall）。
+ * Safely embed any string into a PowerShell script: UTF-8 base64 + FromBase64String.
+ * Concatenating string literals directly gets broken by $, backticks and Chinese quotes (tested: MissingEndParenthesisInMethodCall).
  */
 function psLiteral(value: string): string {
   return `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value, 'utf8').toString('base64')}'))`;
 }
 
-/** 读取本机配置文件（路径用 ~ 相对用户目录） */
+/** Read a local config file (path uses ~ relative to the user directory) */
 async function readConfig(rel: string): Promise<string | null> {
   const win = rel.replace(/^~\/?/, '').replace(/\//g, '\\');
   const script = [
@@ -129,9 +129,9 @@ async function readToolConfig(toolId: string): Promise<string | null> {
 }
 
 /**
- * 写文件（UTF-8 无 BOM）并按需备份用户原文件。
- * markers 为正则片段数组，任一命中即视为"我方写入"；同时认新旧品牌标记，
- * 保证升级前后写入的 config.toml 都能被正确识别。
+ * Write a file (UTF-8 without BOM) and back up the user's original file when needed.
+ * markers is an array of regex fragments; any match counts as "written by us"; both old and new brand markers are recognized,
+ * so config.toml written before and after an upgrade can both be correctly identified.
  */
 async function writeConfig(rel: string, content: string, markers: string[]): Promise<void> {
   const win = rel.replace(/^~\/?/, '').replace(/\//g, '\\');
@@ -141,7 +141,7 @@ async function writeConfig(rel: string, content: string, markers: string[]): Pro
     `$p = Join-Path -Path $env:USERPROFILE -ChildPath (${psLiteral(win)})`,
     '$dir = Split-Path $p -Parent',
     'if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }',
-    // 只备份用户自己的原文件；已经是我们写的内容不备份，避免"移除配置"时还原回网关配置
+    // Back up only the user's own original file; do not back up content we wrote, so "remove config" won't restore the gateway config
     'if (Test-Path $p) {',
     '  $old = Get-Content $p -Raw -Encoding UTF8',
     `  if ($old -notmatch "${markerRe}" -and -not (Test-Path "$p.bak.anm")) { Copy-Item $p "$p.bak.anm" -Force }`,
@@ -250,7 +250,7 @@ export const windowsCliService = {
     const rel = toolId === 'claude' ? '.claude/settings.json' : (tool?.configPath ?? '').replace(/^~\/?/, '');
     if (!rel) return;
     const win = rel.replace(/\//g, '\\');
-    // 同时认新旧品牌标记：老版本写入的 config.toml 首行是 "AI Node Manager"，新版本是 "Nexus"
+    // Recognize both old and new brand markers: config.toml written by old versions starts with "AI Node Manager" on the first line; new versions use "Nexus"
     const markerRe = toolId === 'claude' ? 'ANTHROPIC_BASE_URL' : 'AI Node Manager|Nexus';
     const script = [
       `$p = Join-Path -Path $env:USERPROFILE -ChildPath (${psLiteral(win)})`,
@@ -277,7 +277,7 @@ export const windowsCliService = {
       emit('container', { id });
       return { output: r.output };
     }
-    // 单二进制装在安装目录，里面混着用户会话与配置，不自动删目录
+    // Single-binary installs live in their own directory, mixed with user sessions and config; do not auto-delete the directory
     const dir = toolId === 'kimi' ? '$env:USERPROFILE\\.kimi-code' : '$env:USERPROFILE\\.claude\\local';
     logActivity('warn', 'cli', `${tool.name} 为单二进制安装，已移除网关配置`, id);
     emit('container', { id });
@@ -285,9 +285,9 @@ export const windowsCliService = {
   },
 
   /**
-   * 安装 CLI。返回步骤推进由调用方（installCli）驱动，这里只跑命令。
-   * Windows 官方路线：
-   *   Claude / Codex → npm（Node 缺失时由调用方补装）
+   * Install a CLI. Step progression is driven by the caller (installCli); this only runs commands.
+   * Official Windows routes:
+   *   Claude / Codex → npm (Node installed by the caller if missing)
    *   Kimi          → irm https://code.kimi.com/kimi-code/install.ps1 | iex
    */
   async installCommand(toolId: string): Promise<{ label: string; cmd: string; script: boolean }[]> {
@@ -303,7 +303,7 @@ export const windowsCliService = {
         ...(mirror ? [{ label: '国内镜像', cmd: `${tool.install.command} --registry=${mirror}`, script: false }] : []),
       ];
     }
-    // Kimi 官方 PowerShell 安装脚本（实测支持 PowerShell 5.1+）
+    // Official Kimi PowerShell install script (tested to support PowerShell 5.1+)
     return [{ label: '官方脚本', cmd: 'irm https://code.kimi.com/kimi-code/install.ps1 | iex', script: true }];
   },
 
@@ -320,9 +320,9 @@ export const windowsCliService = {
   },
 
   async gatewayCheck(): Promise<{ ok: boolean; via: string; detail: string }> {
-    // 本机节点与网关在同一台机器，Node 直接 fetch 回环地址即可，
-    // 不绕 PowerShell —— 实测 Invoke-WebRequest 在 -EncodedCommand 下拿到的 Content 是 byte[]，
-    // 转字符串会报错，平白给"自检"本身制造故障。
+    // The local node and gateway are on the same machine, so Node can fetch the loopback address directly,
+    // no PowerShell detour — in tests, Invoke-WebRequest under -EncodedCommand returns Content as byte[],
+    // and converting it to a string throws an error, needlessly breaking the self-check itself.
     const base = localGatewayBase();
     try {
       const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
@@ -333,7 +333,7 @@ export const windowsCliService = {
     }
   },
 
-  /** 安装后自检：复用 catalog 的探测输出解析，避免两套判定标准 */
+  /** Post-install self-check: reuse catalog's probe output parser to avoid two sets of criteria */
   async verify(toolId: string): Promise<{ installed: boolean; binPath: string | null; version: string }> {
     const tool = getTool(toolId);
     if (!tool) return { installed: false, binPath: null, version: '' };

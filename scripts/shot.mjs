@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 零依赖截图 + 控制台错误采集：用 Chrome DevTools Protocol 驱动无头 Chrome。
- * 用法：node scripts/shot.mjs [baseUrl] [outDir] [route1 route2 ...]
+ * Zero-dependency screenshots + console error collection: drive headless Chrome via the Chrome DevTools Protocol.
+ * Usage: node scripts/shot.mjs [baseUrl] [outDir] [route1 route2 ...]
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -136,7 +136,7 @@ const main = async () => {
   });
 
   for (const rawRoute of ROUTES) {
-    // 支持 "路由|click=按钮文案;click=下一个"：依次点击后再截图，方便截弹窗
+    // Supports "route|click=button text;click=next": click in order before taking the screenshot, convenient for capturing dialogs
     const [route, action] = rawRoute.split('|');
     const clicks = (action ?? '')
       .split(';')
@@ -150,7 +150,7 @@ const main = async () => {
     await page.send('Page.navigate', { url });
     await sleep(2200);
     for (const text of clicks) {
-      // 支持 "文案@2"：页面里有多个同名按钮时点第 2 个（从 0 开始算）
+      // Supports "text@2": when multiple buttons share the same name on the page, click the second one (0-based)
       const [label, nthRaw] = text.split('@');
       const nth = nthRaw === undefined ? 0 : Number(nthRaw);
       const { result } = await page.send('Runtime.evaluate', {
@@ -160,10 +160,10 @@ const main = async () => {
         returnByValue: true,
       });
       if (!result?.value) console.log(`   · 没找到按钮「${text}」`);
-      // 点完可能触发网络请求（如「测试连接」要打上游），留足时间等结果渲染
+      // Clicking may trigger a network request (e.g. "Test connection" hits the upstream), so allow enough time for the result to render
       await sleep(2400);
     }
-    // 滚到顶部，等图表渲染
+    // Scroll to the top and wait for charts to render
     await page.send('Runtime.evaluate', { expression: 'window.scrollTo(0,0)' });
     const { data } = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
     const file = path.join(OUT, `${name}.png`);

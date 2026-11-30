@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * 桌面窗口截图 + 控制台错误采集。
- * 连到已启动的 Electron 实例（需带 --remote-debugging-port），
- * 直接抓窗口内容，用于打包后回归验证。
+ * Desktop window screenshot + console error collection.
+ * Connect to an already-running Electron instance (must be started with --remote-debugging-port),
+ * capture the window content directly, for post-packaging regression verification.
  *
- * 用法：node scripts/desktop-shot.mjs <port> <outFile>
+ * Usage: node scripts/desktop-shot.mjs <port> <outFile>
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -90,7 +90,7 @@ const main = async () => {
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
 
-  // 等前端首屏渲染完成（侧边栏出现 + 概览卡片有数据）
+  // Wait for the initial frontend render to finish (sidebar appears + overview cards have data)
   await waitFor(
     () => cdp.send('Runtime.evaluate', {
       expression: `(() => { const t = document.body.innerText; return t.includes('概览') && (t.includes('容器') || t.includes('网关')); })()`,

@@ -36,7 +36,7 @@ export function Sidebar({
   managedCount: number;
   queueCount: number;
 }) {
-  useLang(); // 订阅语言变化触发重渲染
+  useLang(); // Subscribe to language changes to trigger a re-render
   return (
     <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-line bg-surface px-3 py-4 md:flex">
       <div className="flex items-center gap-2.5 px-2 pb-5">

@@ -1,8 +1,8 @@
 /**
- * 生成应用图标（build/icon.ico / build/icon.png / build/tray.png）。
- * 零依赖：手写 PNG 编码（zlib）+ ICO 容器（内嵌 PNG，Vista+ 支持）。
- * 图形语义：Nexus 品牌蓝渐变圆角底 + 白色 N 字形 + 两端的节点圆点（节点中枢）。
- * 产出会同步到 desktop/assets/，保证窗口与托盘图标一致。
+ * Generate app icons (build/icon.ico / build/icon.png / build/tray.png).
+ * Zero dependencies: hand-written PNG encoding (zlib) + ICO container (embedded PNG, supported on Vista+).
+ * Visual design: Nexus brand blue-gradient rounded background + white N shape + node dots at both ends (node hub).
+ * Output is synced to desktop/assets/ to keep the window and tray icons consistent.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'build');
 const DESKTOP_ASSETS = path.join(ROOT, 'desktop', 'assets');
 
-/* ---------- PNG 编码 ---------- */
+/* ---------- PNG encoding ---------- */
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -59,18 +59,18 @@ function encodePng(w, h, rgba) {
   ]);
 }
 
-/* ---------- 绘制（6x 超采样，抗锯齿） ---------- */
+/* ---------- Drawing (6x supersampling, anti-aliasing) ---------- */
 const SS = 6;
 const hex = (s) => [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
 
-// Nexus 品牌色：亮蓝 → 深蓝渐变，白色 N，节点高亮点
+// Nexus brand colors: bright blue → deep blue gradient, white N, node highlight dots
 const C_TOP = hex('#4f8df7');
 const C_BOT = hex('#1d4ed8');
 const C_WHITE = hex('#ffffff');
 const C_GLINT = hex('#bfdbfe');
 const C_GLINT_CORE = hex('#ffffff');
 
-/** 点到线段的距离平方 */
+/** Squared distance from a point to a line segment */
 function segDist2(px, py, ax, ay, bx, by) {
   const vx = bx - ax;
   const vy = by - ay;
@@ -99,7 +99,7 @@ function makeRenderer(size) {
     buf[i + 3] = outA;
   };
 
-  // 圆角方形底（iOS 风格连续圆角近似）
+  // Rounded-square background (iOS-style continuous-corner approximation)
   const radius = S * 0.225;
   const inset = S * 0.025;
   const inside = (px, py) => {
@@ -113,7 +113,7 @@ function makeRenderer(size) {
     return (px - cx) ** 2 + (py - cy) ** 2 <= radius ** 2;
   };
 
-  // 底色：对角渐变（左上亮蓝 → 右下深蓝）
+  // Background: diagonal gradient (bright blue top-left → deep blue bottom-right)
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       if (!inside(x + 0.5, y + 0.5)) continue;
@@ -127,7 +127,7 @@ function makeRenderer(size) {
     }
   }
 
-  // 顶部内侧高光（细腻质感）
+  // Inner highlight along the top edge (subtle texture)
   const hi = Math.max(1, S * 0.008);
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
@@ -138,13 +138,13 @@ function makeRenderer(size) {
     }
   }
 
-  // N 字形：左竖 + 斜线 + 右竖
-  const lw = S * 0.086; // 笔画全宽
+  // Letter N: left vertical stroke + diagonal + right vertical stroke
+  const lw = S * 0.086; // full stroke width
   const half = lw / 2;
   const segs = [
-    [0.315, 0.72, 0.315, 0.28], // 左竖
-    [0.315, 0.28, 0.685, 0.72], // 斜线（左上 → 右下）
-    [0.685, 0.28, 0.685, 0.72], // 右竖
+    [0.315, 0.72, 0.315, 0.28], // left vertical stroke
+    [0.315, 0.28, 0.685, 0.72], // diagonal (top-left → bottom-right)
+    [0.685, 0.28, 0.685, 0.72], // right vertical stroke
   ].map((s) => s.map((v) => v * S));
 
   for (let y = 0; y < S; y++) {
@@ -160,7 +160,7 @@ function makeRenderer(size) {
     }
   }
 
-  // 斜线两端的节点圆点：浅蓝外晕 + 白色核心，呼应「节点中枢」
+  // Node dots at both ends of the diagonal: light-blue outer glow + white core, echoing the "node hub" concept
   const nodes = [
     { x: 0.315 * S, y: 0.28 * S },
     { x: 0.685 * S, y: 0.72 * S },
@@ -177,7 +177,7 @@ function makeRenderer(size) {
     }
   }
 
-  // 降采样输出 RGBA
+  // Downsample to RGBA output
   const out = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -207,7 +207,7 @@ function makeRenderer(size) {
   return out;
 }
 
-/* ---------- ICO 容器 ---------- */
+/* ---------- ICO container ---------- */
 function encodeIco(entries) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0);
@@ -231,7 +231,7 @@ function encodeIco(entries) {
   return Buffer.concat([header, ...dir, ...entries.map((e) => e.data)]);
 }
 
-/* ---------- 产出 ---------- */
+/* ---------- Output ---------- */
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(DESKTOP_ASSETS, { recursive: true });
 
@@ -239,13 +239,13 @@ const sizes = [16, 24, 32, 48, 64, 128, 256];
 const entries = sizes.map((s) => ({ size: s, data: encodePng(s, s, makeRenderer(s)) }));
 fs.writeFileSync(path.join(OUT, 'icon.ico'), encodeIco(entries));
 
-// 高清 PNG：512×512（窗口/文档用），32×32（托盘）
+// High-res PNG: 512×512 (window/docs), 32×32 (tray)
 const png512 = encodePng(512, 512, makeRenderer(512));
 fs.writeFileSync(path.join(OUT, 'icon.png'), png512);
 const tray = encodePng(32, 32, makeRenderer(32));
 fs.writeFileSync(path.join(OUT, 'tray.png'), tray);
 
-// 同步到桌面端资源目录（窗口与托盘图标）
+// Sync to the desktop assets directory (window and tray icons)
 fs.copyFileSync(path.join(OUT, 'icon.png'), path.join(DESKTOP_ASSETS, 'icon.png'));
 fs.copyFileSync(path.join(OUT, 'tray.png'), path.join(DESKTOP_ASSETS, 'tray.png'));
 

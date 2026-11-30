@@ -1,4 +1,4 @@
-/** 中文 UI 文案 → 英文映射。长键优先排列，精确整句在前、片段兜底在后。 */
+/** Chinese UI text → English mapping. Longer keys first: exact full sentences up front, fragments as fallback. */
 export const ZH_TO_EN: Record<string, string> = {
   "Coding Plan 专属 Key，只能用于 /v2/coding 与 /anthropic/coding；和按量付费、Token Plan 的 Key 都不通用。": "Coding Plan dedicated Key, only for /v2/coding and /anthropic/coding; not interchangeable with pay-as-you-go or Token Plan Keys.",
   "Key 在 code.kimi.com 控制台创建（最多 5 个），与开放平台 platform.kimi.com 的 Key 不通用。": "Keys are created in the code.kimi.com console (up to 5); they are not interchangeable with platform.kimi.com Keys.",

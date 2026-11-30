@@ -50,7 +50,7 @@ interface BackupResult {
 const TOOL_DEFAULTS: Record<string, string> = {
   claude: 'npm install -g @anthropic-ai/claude-code',
   codex: 'npm install -g @openai/codex',
-  // Kimi 官方已弃用 PyPI 上的 kimi-cli，现役是单二进制安装，不需要 Node / Python
+  // Kimi has officially deprecated the PyPI kimi-cli; the current release is a single-binary install, no Node / Python needed
   kimi: 'curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash',
 };
 
@@ -73,7 +73,7 @@ export function SettingsPage({ refresh }: PageProps) {
     void api.get<Settings>('/api/settings').then((s) => {
       setSettings(s);
       setDraft(s);
-      // 服务端主题与本地缓存不一致时，以服务端为准同步
+      // When the server theme differs from the local cache, sync from the server
       if (s.theme) applyTheme(s.theme);
     });
     void api.get<VersionInfo>('/api/system/version').then(setVersion).catch(() => setVersion(null));
@@ -148,7 +148,7 @@ export function SettingsPage({ refresh }: PageProps) {
     setBusyBackup(true);
     try {
       const b = await api.post<BackupResult>('/api/system/backup');
-      // base64 → Uint8Array（浏览器原生，不依赖 Node Buffer）
+      // base64 → Uint8Array (browser native, no dependency on Node Buffer)
       const bin = atob(b.data);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -184,7 +184,7 @@ export function SettingsPage({ refresh }: PageProps) {
     const reader = new FileReader();
     reader.onload = () => {
       const raw = String(reader.result ?? '');
-      // 兼容直接拖入 json 备份包（内含 base64 data）与裸 base64
+      // Accept both a dropped JSON backup package (containing base64 data) and raw base64
       try {
         const parsed = JSON.parse(raw) as { data?: string };
         if (parsed.data) setConfirmRestore(parsed.data);
@@ -224,7 +224,7 @@ export function SettingsPage({ refresh }: PageProps) {
       />
 
       <div className="grid items-start gap-4 xl:grid-cols-2">
-        {/* 外观 / 语言 / 启动行为 */}
+        {/* Appearance / language / startup behavior */}
         <Panel>
           <PanelHead title={tr("外观与语言")} desc={tr("主题即时生效")} />
           <div className="space-y-3 px-5 py-4">
@@ -445,7 +445,7 @@ export function SettingsPage({ refresh }: PageProps) {
           </div>
         </Panel>
 
-        {/* 日志 */}
+        {/* Logs */}
         <Panel className="xl:col-span-2">
           <PanelHead
             title={tr("日志")}
@@ -497,7 +497,7 @@ export function SettingsPage({ refresh }: PageProps) {
           </div>
         </Panel>
 
-        {/* 关于 */}
+        {/* About */}
         <Panel className="xl:col-span-2">
           <PanelHead
             title={tr("关于")}

@@ -1,7 +1,7 @@
 /**
- * CLI 生命周期管理（设计文档 4.3）
- * 探测 → 安装 → 配置注入 → 校验，全部通过 docker exec 在运行中的容器内完成，
- * 不重启容器、不修改镜像。
+ * CLI lifecycle management (design doc 4.3).
+ * Probe → install → config injection → verification: all run inside live containers via docker exec,
+ * without restarting containers or modifying images.
  */
 import { docker } from '../docker/engine.ts';
 import { containersRepo, virtualKeyFor } from '../store/containers.repo.ts';
@@ -31,13 +31,13 @@ import { probeProtocol } from '../core/upstream-probe.ts';
 import type { AnmContainer, CliStatus, EndpointProtocol, ModelProvider } from '../domain/types.ts';
 
 /**
- * 为某类协议挑出「有真实 Key 的上游 + 一个它认得的模型名」，用于生成 CLI 配置。
+ * Pick an upstream with a real Key plus a model name it recognizes for a given protocol, for generating CLI configs.
  *
- * 不这么做的话，Kimi 的 config.toml 会写死 kimi-for-coding —— 那是内置预设卡的名字，
- * 真实上游（比如千帆）根本不认，用户一跑就是 403，或者干脆被模拟卡接走。
+ * Without this, Kimi's config.toml would hard-code kimi-for-coding — that is the name of a built-in preset card,
+ * which real upstreams (such as Qianfan) do not recognize at all, so the user gets a 403 on first run, or the request is simply hijacked by a simulated card.
  *
- * native 表示这张卡就是该模型名的原生厂商（如 Anthropic 官方卡），
- * 这种情况下不该钉模型名，CLI 自带的模型选择更合适。
+ * native means this card is the original provider of that model name (e.g. the official Anthropic card),
+ * in which case the model name should not be pinned — the CLI's own model selection is more appropriate.
  */
 function upstreamCandidates(
   need: EndpointProtocol,
@@ -46,7 +46,7 @@ function upstreamCandidates(
   const withKey = providersStore
     .list()
     .filter((p) => p.enabled && p.hasKey && !p.simulated && providersStore.supports(p, need));
-  // 指定了具体模型：只认拥有它的那张卡，其它卡的模型名它不认，钉上去就是 403
+  // When a specific model is given: only the card that owns it is valid; other cards don't recognize its name, so pinning it yields a 403
   if (targetModel) {
     const owner = findModelOwner(targetModel, need);
     if (owner && owner.hasKey && !owner.simulated) {
@@ -55,7 +55,7 @@ function upstreamCandidates(
   }
   const out: { p: ModelProvider; model: string; native: boolean }[] = [];
   for (const p of withKey) {
-    // 默认模型取自提供商的勾选；没勾才回退到第一个别名（providerDefaultModel 内部处理）
+    // The default model comes from the provider's selection; if none is set, fall back to the first alias (handled internally by providerDefaultModel)
     const model = providerDefaultModel(p);
     if (model) out.push({ p, model, native: p.presetKey === 'anthropic' });
   }
@@ -66,16 +66,16 @@ interface UpstreamChoice {
   model: string;
   provider: string;
   native: boolean;
-  /** 自检结论：跳过了哪些卡 / 全都不通时的说明 */
+  /** Self-check result: which cards were skipped / explanation when none are reachable */
   note?: string;
 }
 
 /**
- * 配置前先做一次上游自检，选「Key 真能用」的那张卡。
+ * Before configuring, run an upstream self-check to pick the card whose Key actually works.
  *
- * 踩过的坑：Anthropic 卡填了 Key、界面上看着「已有 Key」，但上游对这个 Key 返回 403；
- * 网关会老老实实把请求投过去，用户看到的是一句 Failed to authenticate，很像软件坏了。
- * 这里并行探一遍，能用的优先，全都不能用也照样写配置，但把原因说清楚。
+ * A pitfall encountered: an Anthropic card has a Key filled in and the UI shows "Key present", but the upstream returns 403 for that Key;
+ * the gateway faithfully forwards the request anyway, and the user just sees "Failed to authenticate", which looks like the software is broken.
+ * Here we probe in parallel, prefer the ones that work, and still write the config even if none work — but state the reason clearly.
  */
 async function pickLiveUpstream(need: EndpointProtocol, targetModel?: string | null): Promise<UpstreamChoice | null> {
   const cands = upstreamCandidates(need, targetModel);
@@ -84,7 +84,7 @@ async function pickLiveUpstream(need: EndpointProtocol, targetModel?: string | n
     cands.map(async (c) => {
       const key = providersStore.realKey(c.p.id) ?? '';
       if (!key) return { ...c, ok: false, message: '读不到真实 Key' };
-      // 探的就是最终写进配置的那个模型，避免「探测通过但模型不在套餐内」
+      // Probe the exact model that will be written into the config, to avoid "probe passed but model not in the plan"
       const r = await probeProtocol(c.p, key, need, c.model);
       return { ...c, ok: r.ok, message: r.message };
     }),
@@ -106,7 +106,7 @@ async function pickLiveUpstream(need: EndpointProtocol, targetModel?: string | n
 }
 
 export function gatewayBase(containerId?: string): string {
-  // 本机节点走回环地址，容器仍用 publicHost
+  // The local node uses the loopback address; containers still use publicHost
   if (containerId && isLocalWindows(containerId)) return localGatewayBase();
   const s = loadSettings();
   return `http://${s.publicHost}:${s.gatewayPort}`;
@@ -116,7 +116,7 @@ async function sh(containerId: string, script: string, timeoutMs = 60000): Promi
   return docker.exec(containerId, ['/bin/sh', '-c', script], { timeoutMs });
 }
 
-/** 读取当前注入的环境变量区块（用于校验配置是否指向网关） */
+/** Read the currently injected environment block (to verify whether the config points to the gateway) */
 async function readEnvBlock(containerId: string, toolId: string): Promise<string | null> {
   const res = await sh(
     containerId,
@@ -125,8 +125,8 @@ async function readEnvBlock(containerId: string, toolId: string): Promise<string
   const out = res.output.trim();
   if (out) return out;
 
-  // 兼容升级前的无归属区块（旧版本所有工具共用一个标记）。
-  // 只有内容里带本工具的关键变量才认领，避免把别的工具的配置算到自己头上。
+  // Stay compatible with pre-upgrade unowned blocks (older versions shared one marker for all tools).
+  // Only claim a block if its content contains this tool's key variables, to avoid counting another tool's config as ours.
   const keys = (ENV_TEMPLATES[toolId] ?? []).map((t) => t.key);
   if (!keys.length) return null;
   const legacy = await sh(
@@ -139,7 +139,7 @@ async function readEnvBlock(containerId: string, toolId: string): Promise<string
 
 async function readToolConfig(containerId: string, toolId: string): Promise<string | null> {
   const tool = getTool(toolId);
-  // Claude 的配置只在 settings.json 里；历史 bashrc 块即使还没清掉，也不能算"已配置"
+  // Claude's config lives only in settings.json; even if a legacy bashrc block has not been cleared, it does not count as "configured"
   if (tool?.settingsPath) {
     const rel = tool.settingsPath.replace(/^~\/?/, '');
     const res = await sh(containerId, `cat "$HOME/${rel}" 2>/dev/null || true`);
@@ -183,7 +183,7 @@ export const cliService = {
       tools.push({ tool: tool.id, result: parseProbe(tool, probeRes.output, configRaw, base) });
     }
 
-    // 选择主 CLI：优先上次记录 → 已配置 → 已安装
+    // Choose the primary CLI: prefer the last recorded one → configured → installed
     const installed = tools.filter((t) => t.result.installed);
     const configured = installed.filter((t) => t.result.configMatchesGateway);
     const primary =
@@ -208,7 +208,7 @@ export const cliService = {
     return { tools, primary, status };
   },
 
-  /** 写入环境变量区块（幂等）+ 工具自身配置文件 */
+  /** Write the environment block (idempotent) + the tool's own config file */
   async configure(containerId: string, toolId: string): Promise<{ configured: boolean; detail: string }> {
     if (isLocalWindows(containerId)) return windowsCliService.configure(containerId, toolId);
     const tool = getTool(toolId);
@@ -219,23 +219,23 @@ export const cliService = {
     const key = c.virtualKey ?? virtualKeyFor(containerId);
     const base = gatewayBase();
     const need: EndpointProtocol = toolId === 'claude' ? 'anthropic' : toolId === 'kimi' ? 'openai' : 'responses';
-    // 目标模型优先级：容器给这个 CLI 单独选的 > 该 CLI 所选提供商的默认模型。
-    // 容器覆盖存在时锁死到该模型所属的卡，多个容器接入同一厂商也能各用各的模型。
+    // Target model priority: the model this CLI was individually assigned by the container > the default model of the provider selected for this CLI.
+    // When a container override exists, lock to the card owning that model, so multiple containers using the same provider can each use their own model.
     const override = overrideOf(c.modelOverrides, toolId);
     const upstream = await pickLiveUpstream(need, override);
-    // 原生 Anthropic 卡保留 CLI 自己的模型选择；第三方兼容端点必须钉成它支持的模型名
+    // Native Anthropic cards keep the CLI's own model selection; third-party compatible endpoints must be pinned to a model name they support
     const pinned = toolId === 'claude' && upstream?.native && !override ? null : (upstream?.model ?? null);
-    // Claude Code 原生读 ~/.claude/settings.json 的 env 字段，不需要 shell 环境变量；
-    // 而且 docker exec 非交互本来就不加载 .bashrc，往里塞 export 只会重复注入、污染别的工具。
-    // 有 settingsPath 的工具（目前只有 Claude）只清历史痕迹，配置全部落 settings.json。
+    // Claude Code natively reads the env field of ~/.claude/settings.json and needs no shell environment variables;
+    // moreover non-interactive docker exec does not load .bashrc anyway, so adding exports there only duplicates injection and pollutes other tools.
+    // Tools with settingsPath (currently only Claude) only clean up legacy traces; all config goes into settings.json.
     const settingsMode = !!tool.settingsPath;
     const block = settingsMode ? '' : envBlock(toolId, base, key, pinned);
-    // Claude Code 的 auto mode 服务端安全检查在经网关中转时拿不到校验信息，
-    // 必须在 shell 里关掉；用独立标记的小块，和网关 env 块彻底分开。
+    // Claude Code's auto mode server-side safety check cannot obtain verification info when relayed through the gateway,
+    // so it must be disabled in the shell; use a small block with its own marker, completely separate from the gateway env block.
     const shellBlock = toolId === 'claude' ? claudeAutoModeBlock() : block;
 
-    // 升级兼容：旧版本所有工具共用一个块标记，写新块时会被整段清掉，
-    // 导致「配了 A 工具、B 工具配置消失」。先按内容判断旧块归属，就地改成有归属的标记。
+    // Upgrade compatibility: older versions shared one block marker for all tools, and writing a new block would clear the whole segment,
+    // causing "configuring tool A makes tool B's config disappear". Determine the legacy block's owner by content first, then convert it in place to an owned marker.
     const legacy = await sh(
       containerId,
       'awk \'/# >>> ai-node-manager >>>/{s=1} s{print} /# <<< ai-node-manager <<</{s=0}\' "$HOME/.bashrc" 2>/dev/null || true',
@@ -262,8 +262,8 @@ export const cliService = {
       }
     }
 
-    // 单二进制工具装在自己的目录，进不了默认 PATH；在 /usr/local/bin 建软链，
-    // 让不读 .bashrc 的 docker exec 也能直接调用。没有额外路径时不生成空 if 块。
+    // Single-binary tools install into their own directory and are not on the default PATH; create symlinks in /usr/local/bin
+    // so docker exec, which does not read .bashrc, can still invoke them. Do not emit an empty if block when there are no extra paths.
     const linkScript = tool.binPaths?.length
       ? [
           'if [ -w /usr/local/bin ]; then',
@@ -273,13 +273,13 @@ export const cliService = {
       : '';
     const shellScript = settingsMode
       ? [
-          // 清掉历史版本写进 shell 的本工具块（含用户截图里重复的两份），网关 env 不再写 shell
+          // Remove this tool's block written into the shell by older versions (including the two duplicates seen in the user's screenshot); gateway env is no longer written to the shell
           'for f in "$HOME/.bashrc" "$HOME/.profile"; do',
-          // 现在要写入 auto mode 块，文件不存在就创建（原来只清理时是 continue）
+          // Now we need to write the auto mode block, so create the file if missing (previously it was continue when only cleaning)
           '  touch "$f" 2>/dev/null || continue',
           `  sed -i '/# >>> ai-node-manager:${toolId} >>>/,/# <<< ai-node-manager:${toolId} <<</d' "$f" 2>/dev/null || true`,
           '  sed -i \'/# >>> ai-node-manager >>>/,/# <<< ai-node-manager <<</d\' "$f" 2>/dev/null || true',
-          // Claude 独有的 auto mode 开关块：先删旧块再追加，幂等；独立标记不会被上面的清理误伤
+          // Claude-only auto mode switch block: delete the old block then append, idempotent; its separate marker is not affected by the cleanup above
           ...(shellBlock
             ? [
                 '  sed -i \'/# >>> ai-node-manager:claude-automode >>>/,/# <<< ai-node-manager:claude-automode <<</d\' "$f" 2>/dev/null || true',
@@ -295,9 +295,9 @@ export const cliService = {
           'set -e',
           'for f in "$HOME/.bashrc" "$HOME/.profile"; do',
           '  touch "$f" 2>/dev/null || continue',
-          // 只重写本工具自己的区块，别的 CLI 注入的变量原样保留
+          // Only rewrite this tool's own block; leave variables injected by other CLIs untouched
           `  sed -i '/# >>> ai-node-manager:${toolId} >>>/,/# <<< ai-node-manager:${toolId} <<</d' "$f" 2>/dev/null || true`,
-          // 清掉旧版本的无归属区块（升级前只有一种标记），各工具下次配置时会各自重建
+          // Remove the legacy unowned block (before the upgrade there was only one marker); each tool will rebuild its own on next configuration
           '  sed -i \'/# >>> ai-node-manager >>>/,/# <<< ai-node-manager <<</d\' "$f" 2>/dev/null || true',
           '  cat >> "$f" <<\'ANM_EOF\'',
           block,
@@ -317,9 +317,9 @@ export const cliService = {
       : `已向 ~/.bashrc、~/.profile 注入 ${tool.name} 环境变量`;
     if (override) detail += `（模型 ${override}：本节点单独指定）`;
 
-    // Claude Code 除了环境变量，还读自己的 ~/.claude/settings.json。
-    // 这里补两件靠环境变量做不到的事：首启免交互（hasCompletedOnboarding）、
-    // 以及 docker exec 非交互执行时不加载 .bashrc 也能拿到网关配置。
+    // Besides environment variables, Claude Code also reads its own ~/.claude/settings.json.
+    // Here we handle two things env vars cannot do: skip first-run interaction (hasCompletedOnboarding),
+    // and make the gateway config available even when non-interactive docker exec does not load .bashrc.
     if (tool.settingsPath) {
       const rel = tool.settingsPath.replace(/^~\/?/, '');
       const cur = await sh(containerId, `cat "$HOME/${rel}" 2>/dev/null || true`, 15000);
@@ -327,12 +327,12 @@ export const cliService = {
       const sScript = [
         `TARGET="$HOME/${rel}"`,
         'mkdir -p "$(dirname "$TARGET")"',
-        // 只备份「用户自己的」原文件：如果现有内容已经是上次写入的网关 env，
-        // 备份它等于把我们自己的配置存成"原件"，移除配置时会被还原回来
+        // Only back up the file if it is "the user's own": if the current content is already the gateway env we wrote last time,
+        // backing it up would save our own config as the "original" and restore it when config is removed
         'if [ -f "$TARGET" ] && ! grep -q "ANTHROPIC_BASE_URL" "$TARGET" 2>/dev/null && [ ! -f "$TARGET.bak.anm" ]; then',
         '  cp "$TARGET" "$TARGET.bak.anm"',
         'fi',
-        // 旧版本留下的"备份里其实是我们自己的内容"，顺手清掉
+        // Clean up the "backup that actually contains our own content" left by older versions
         'if [ -f "$TARGET.bak.anm" ] && grep -q "ANTHROPIC_BASE_URL" "$TARGET.bak.anm" 2>/dev/null; then',
         '  rm -f "$TARGET.bak.anm"',
         'fi',
@@ -352,12 +352,12 @@ export const cliService = {
     }
 
     if (tool.configType === 'file') {
-      // Codex / Kimi 都是「配置文件型」：整份覆盖，原文件先备份
-      // Kimi Code CLI 明确不读环境变量，凭据只能落在 config.toml 里
+      // Codex / Kimi are both "config-file type": overwrite the whole file, backing up the original first
+      // Kimi Code CLI explicitly does not read environment variables; credentials can only go in config.toml
       const content = fileConfigOf(toolId, base, key, pinned);
       if (!content) throw new Error(`${tool.name} 缺少配置模板`);
       const filePath = tool.configPath ?? (toolId === 'kimi' ? '~/.kimi-code/config.toml' : '~/.codex/config.toml');
-      // 注意：`~` 放在双引号里不会被展开，必须换成 $HOME 再交给 shell
+      // Note: `~` inside double quotes is not expanded; replace it with $HOME before handing to the shell
       const target = `"$HOME/${filePath.replace(/^~\/?/, '')}"`;
       const fileScript = [
         'set -e',
@@ -375,7 +375,7 @@ export const cliService = {
       const r2 = await sh(containerId, fileScript, 30000);
       if (!r2.output.includes('ANM_TOML_OK')) throw new Error(`写入 ${filePath} 失败：${r2.output.slice(-300)}`);
       detail += `，并写入 ${filePath}`;
-      // 把「模型名来自哪张卡」写进结果，用户一眼能看出请求会落到真实上游还是模拟上游
+      // Record which card the model name came from in the result, so the user can see at a glance whether requests hit a real or simulated upstream
       detail += upstream
         ? `（模型 ${upstream.model} → 真实上游「${upstream.provider}」）`
         : '（还没有填真实 Key 的上游，请求暂时落模拟上游）';
@@ -397,7 +397,7 @@ export const cliService = {
     return { configured: true, detail };
   },
 
-  /** 移除注入的配置（不卸载 CLI 本体） */
+  /** Remove injected config (without uninstalling the CLI itself) */
   async removeConfig(containerId: string, toolId: string): Promise<void> {
     if (isLocalWindows(containerId)) return windowsCliService.removeConfig(containerId, toolId);
     const tool = getTool(toolId);
@@ -405,7 +405,7 @@ export const cliService = {
     const restoreFile =
       tool?.configType === 'file' && cfgPath
         ? [
-            // 同样不能把 ~ 塞进引号里，用 $HOME 展开
+            // Likewise, do not put ~ inside quotes; expand via $HOME
             `F="$HOME/${cfgPath.replace(/^~\/?/, '')}"`,
             '[ -f "$F" ] || exit 0',
             'if grep -qE "AI Node Manager|Nexus" "$F" 2>/dev/null; then',
@@ -416,14 +416,14 @@ export const cliService = {
     const script = [
       'for f in "$HOME/.bashrc" "$HOME/.profile"; do',
       '  [ -f "$f" ] || continue',
-      // 只清本工具的区块，其它 CLI 的配置不动
+      // Only clear this tool's block; leave other CLIs' config untouched
       `  sed -i '/# >>> ai-node-manager:${toolId} >>>/,/# <<< ai-node-manager:${toolId} <<</d' "$f" 2>/dev/null || true`,
-      // Claude 的 auto mode 开关块用独立标记，移除配置时一并清掉
+      // Claude's auto mode switch block uses a separate marker; clear it as well when removing config
       ...(toolId === 'claude'
         ? ['  sed -i \'/# >>> ai-node-manager:claude-automode >>>/,/# <<< ai-node-manager:claude-automode <<</d\' "$f" 2>/dev/null || true']
         : []),
       'done',
-      // 只删指向工具自有安装目录的软链，用户自己建的不动
+      // Only delete symlinks pointing to the tool's own install directory; leave user-created ones alone
       ...(tool?.binPaths?.length
         ? [
             `L="/usr/local/bin/${tool.bin}"`,
@@ -433,8 +433,8 @@ export const cliService = {
           ]
         : []),
       restoreFile,
-      // Claude Code 的 settings.json：只有确实被我们改过（含网关 env）才动，
-      // 有备份就还原，没有备份说明是新建的，直接删掉
+      // Claude Code's settings.json: only touch it if we actually modified it (contains gateway env),
+      // restore from backup if one exists; no backup means it was newly created, so just delete it
       ...(tool?.settingsPath
         ? [
             `S="$HOME/${tool.settingsPath.replace(/^~\/?/, '')}"`,
@@ -451,13 +451,13 @@ export const cliService = {
     emit('container', { id: containerId });
   },
 
-  /** 卸载 CLI 本体（npm/pip uninstall） */
+  /** Uninstall the CLI itself (npm/pip uninstall) */
   async uninstall(containerId: string, toolId: string): Promise<{ output: string }> {
     if (isLocalWindows(containerId)) return windowsCliService.uninstall(containerId, toolId);
     const tool = getTool(toolId);
     if (!tool) throw new Error(`未知 CLI：${toolId}`);
     await this.removeConfig(containerId, toolId);
-    // 单二进制工具的安装目录里混着用户的配置与会话记录，不做自动删除，只移除网关配置
+    // A single-binary tool's install directory mixes in user config and session records, so do not auto-delete it; only remove the gateway config
     if (tool.install.manager === 'script') {
       logActivity('warn', 'cli', `${tool.name} 为单二进制安装，已移除网关配置；如需彻底卸载请手动删除安装目录`, containerId);
       emit('container', { id: containerId });
@@ -480,8 +480,8 @@ export const cliService = {
   },
 
   /**
-   * 从容器内部探测网关连通性（验证 host.docker.internal / 宿主机 IP 是否正确）。
-   * 依次尝试 curl → wget → node fetch。
+   * Probe gateway connectivity from inside the container (verify host.docker.internal / host IP are correct).
+   * Try curl → wget → node fetch in order.
    */
   async gatewayCheck(containerId: string): Promise<{ ok: boolean; via: string; detail: string }> {
     if (isLocalWindows(containerId)) return windowsCliService.gatewayCheck();
@@ -510,7 +510,7 @@ export const cliService = {
 };
 
 /* ------------------------------------------------------------------ */
-/* 任务队列（抽到 jobs.ts，容器版与 Windows 本机版共用）                  */
+/* Job queue (extracted to jobs.ts, shared by the container and Windows local editions)                  */
 /* ------------------------------------------------------------------ */
 
 import { addJob, emitJob, type Job, type JobStep } from './jobs.ts';
@@ -529,8 +529,8 @@ export async function installCli(containerId: string, toolId: string): Promise<J
 
   const settings = loadSettings();
   const override = settings.installOverrides[toolId]?.trim();
-  // 旧版给 Kimi 预填的 pip 命令已失效（包被官方归档，且要求 Python 3.12），
-  // 视为未覆盖，否则用户升级后会一直卡在老路线上
+  // The pip command pre-filled for Kimi in older versions is obsolete (the package was archived officially and requires Python 3.12),
+  // so treat it as no override; otherwise users would stay stuck on the old route after upgrading
   const staleKimi = toolId === 'kimi' && !!override && /^\s*pip\s+install[^|]*kimi-cli/i.test(override);
   const installCmd = !override || staleKimi ? tool.install.command : override;
   const runtimeLabel = tool.requiresRuntime === 'node' ? 'Node.js / npm' : tool.requiresRuntime === 'python' ? 'Python / pip' : '内置运行时';
@@ -548,7 +548,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
   addJob(job);
   logActivity('info', 'cli', `开始安装 ${tool.name} → ${c.name}`, containerId);
 
-  /** 追加一个步骤并立即推送，返回它的下标 */
+  /** Append a step and push immediately, returning its index */
   const begin = (label: string, detail?: string): number => {
     job.steps.push({ label, status: 'running', detail });
     emitJob({ ...job });
@@ -559,7 +559,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
     if (detail) job.steps[i].detail = detail;
     emitJob({ ...job });
   };
-  /** 供补装过程用的日志回调：把上一个动作收尾，再开一条新动作 */
+  /** Log callback for the auto-install process: finish the previous action, then start a new one */
   let lastAction = -1;
   const action = (label: string, detail?: string): void => {
     if (lastAction >= 0 && job.steps[lastAction].status === 'running') {
@@ -570,7 +570,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
 
   void (async () => {
     try {
-      /* ---- 1. 环境检测 ---- */
+      /* ---- 1. Environment detection ---- */
       const envStep = begin('检测容器环境');
       const probe0 = await sh(containerId, PROBE_SCRIPT, 30000);
       const self = parseProbe(tool, probe0.output, null, '');
@@ -589,7 +589,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
           .join(' · '),
       );
 
-      /* ---- 2. 依赖自愈：缺什么补什么，不再让用户手动装 ---- */
+      /* ---- 2. Dependency self-healing: install whatever is missing, no manual install by the user ---- */
       let pipCommand: string | undefined;
       if (tool.requiresRuntime !== 'none') {
         const nodeOk = !!self.runtimes.npm && versionAtLeast(self.runtimeVersions.node, tool.minRuntime);
@@ -624,25 +624,25 @@ export async function installCli(containerId: string, toolId: string): Promise<J
         finish(rtStep, 'skipped', `${tool.name} 为单二进制分发，不需要容器内有 Node / Python`);
       }
 
-      /* ---- 3. 是否已安装 ---- */
+      /* ---- 3. Whether already installed ---- */
       const checkStep = begin('检查是否已安装');
-      // 补装后重新探测，避免用旧快照判断（例如刚装完 Node，PATH 还没同步）
+      // Re-probe after the auto-install to avoid judging from a stale snapshot (e.g. Node was just installed but PATH is not synced yet)
       const preProbe = tool.requiresRuntime !== 'none' ? parseProbe(tool, (await sh(containerId, PROBE_SCRIPT, 30000)).output, null, '') : self;
       const already = preProbe.installed;
       finish(checkStep, 'success', already ? `已存在 ${preProbe.binPath}` : '未安装，开始安装');
 
-      /* ---- 4. 安装：默认源 → 国内镜像 → 官方原生脚本，逐条自动重试 ---- */
+      /* ---- 4. Install: default registry → domestic mirror → official native script, auto-retry each in turn ---- */
       const cmd = pipCommand ?? installCmd;
       if (already) {
         const skipStep = begin('安装 CLI');
         finish(skipStep, 'skipped', `已安装 ${preProbe.binPath}，跳过（如需升级点「重新安装」）`);
       } else {
-        // 候选安装方式：官方源 → 国内镜像 → 官方原生脚本，逐条自动重试。
-        // 官方源实测能通（5 分钟左右），所以默认排第一；镜像仅在官方源不可达时提前，
-        // 免得国内网络下白等一次超时。
-        // 用户自定义了安装命令时不再兜底官方脚本，避免绕过他指定的离线源。
-        // 平台裁剪参数要用*补装后*的 npm 版本：容器原本没 Node 时，
-        // 上面刚装好的 Node 22 自带 npm 10+，能识别 --os/--cpu/--libc
+        // Candidate install methods: official registry → domestic mirror → official native script, auto-retry each in turn.
+        // The official registry was tested to work (around 5 minutes), so it is first by default; the mirror is moved up only when the official registry is unreachable,
+        // to avoid wasting a timeout on domestic networks.
+        // When the user customized the install command, do not fall back to the official script, so as not to bypass the offline source they specified.
+        // Platform pruning args must use the npm version *after auto-install*: if the container had no Node initially,
+        // the Node 22 just installed above ships with npm 10+, which understands --os/--cpu/--libc
         const npmExtra =
           tool.install.manager === 'npm' && (!override || staleKimi)
             ? `${npmPlatformArgs(preProbe.runtimeVersions.npm, preProbe.host.arch, preProbe.host.libc)} --no-audit --no-fund`
@@ -659,7 +659,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
           attempts.push({ label: '官方原生脚本', cmd: tool.fallbackCommand });
         }
 
-        // 官方源连不通（内网/被墙）时把镜像提到第一位
+        // Move the mirror to the first position when the official registry is unreachable (intranet / blocked)
         if (tool.install.manager === 'npm' && attempts.length > 1) {
           const srcStep = begin('选择安装源');
           const probe = await sh(
@@ -678,8 +678,8 @@ export async function installCli(containerId: string, toolId: string): Promise<J
           }
         }
 
-        // npm 的全局前缀可能指向自带的 node 目录（不在 PATH），装完统一兜一层软链，
-        // 保证 fresh shell 里能直接敲到命令
+        // npm's global prefix may point to its bundled node directory (not on PATH), so add a layer of symlinks after install
+        // to ensure the commands are directly available in a fresh shell
         const linkScript =
           tool.install.manager === 'npm'
             ? [
@@ -701,7 +701,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
             'tail -40 /tmp/anm-install.log',
             linkScript,
             'rm -f /tmp/anm-install.log',
-            // 用原始退出码退出，避免被后续命令覆盖
+            // Exit with the original exit code to avoid it being overwritten by subsequent commands
             'exit $ANM_RC',
           ].join('\n');
 
@@ -709,7 +709,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
         let lastErr = '';
         for (let i = 0; i < attempts.length; i++) {
           const a = attempts[i];
-          // 脚本类路线依赖 curl；容器里没有就跳过这条，别空等一次超时
+          // Script-based routes depend on curl; skip this route if the container lacks it, instead of waiting for a timeout
           if (/curl\s+-/.test(a.cmd)) {
             const dl = await sh(containerId, 'command -v curl >/dev/null 2>&1 && echo yes || echo no', 15000);
             if (!dl.output.includes('yes')) {
@@ -736,12 +736,12 @@ export async function installCli(containerId: string, toolId: string): Promise<J
         if (!installedOk) throw new Error(`安装命令失败：${lastErr.slice(-500)}`);
       }
 
-      /* ---- 5. 注入网关配置 ---- */
+      /* ---- 5. Inject gateway config ---- */
       const cfgStep = begin('注入网关配置');
       const cfg = await cliService.configure(containerId, toolId);
       finish(cfgStep, 'success', cfg.detail);
 
-      /* ---- 6. 校验：能跑起来 + 配置指向网关 ---- */
+      /* ---- 6. Verify: runs correctly + config points to the gateway ---- */
       const verifyStep = begin('校验可执行与配置');
       const after = await cliService.probe(containerId);
       const entry = after.tools.find((t) => t.tool === toolId)?.result;
@@ -753,7 +753,7 @@ export async function installCli(containerId: string, toolId: string): Promise<J
           : '二进制可用，但配置未指向网关，请检查文件权限'
         : '安装后找不到可执行文件';
       if (execOk && tool.verifyCommand) {
-        // ~ 在双引号里不展开，先换成 $HOME 交给 shell
+        // ~ is not expanded inside double quotes; replace it with $HOME before handing to the shell
         const pathEntry = (tool.pathEntry ?? '').replace(/^~/, '$HOME');
         const prefix = pathEntry ? `export PATH="${pathEntry}:$PATH"; ` : '';
         const v = await sh(containerId, `${prefix}${tool.verifyCommand} 2>&1 | head -2`, 60000);

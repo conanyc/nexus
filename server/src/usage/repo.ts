@@ -1,5 +1,5 @@
 /**
- * 用量查询（设计文档 4.5）
+ * Usage queries (design doc 4.5)
  */
 import { db } from '../db.ts';
 import type { UsageRecord } from '../domain/types.ts';
@@ -104,7 +104,7 @@ export const usageRepo = {
     };
   },
 
-  /** 趋势：24h 内按小时、更长区间按天；缺失的时间桶补零，保证坐标轴连续 */
+  /** Trend: hourly within 24h, daily for longer ranges; missing time buckets are zero-filled to keep the axis continuous */
   timeseries(range: Range | string) {
     const from = rangeStart(range);
     const bucket = range === '1h' || range === '24h' ? 'hour' : 'day';

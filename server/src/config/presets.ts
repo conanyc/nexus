@@ -1,24 +1,24 @@
 import type { EndpointProtocol, ProviderEndpoint } from '../domain/types.ts';
 
 /**
- * 内置提供商预设：端点、支持模型、官方价格、Key 作用域。
+ * Built-in provider presets: endpoints, supported models, official prices, Key scope.
  *
- * 数据来源（2026-11 官方文档）：
+ * Data sources (November 2026 official docs):
  *   DeepSeek   https://api-docs.deepseek.com/zh-cn/quick_start/pricing
- *   百度千帆    https://cloud.baidu.com/doc/qianfan-docs/s/7m95lyy43（模型列表）
- *              https://cloud.baidu.com/doc/qianfan/s/Dmrabu8b6（Token Plan 计费）
- *   Kimi Code  https://www.kimi.com/code/docs/（双协议 Base URL 与模型 ID）
- *   GLM        https://open.bigmodel.cn/pricing（Coding Plan 端点 /api/anthropic）
+ *   Baidu Qianfan https://cloud.baidu.com/doc/qianfan-docs/s/7m95lyy43 (model list)
+ *              https://cloud.baidu.com/doc/qianfan/s/Dmrabu8b6 (Token Plan pricing)
+ *   Kimi Code  https://www.kimi.com/code/docs/ (dual-protocol Base URL and model IDs)
+ *   GLM        https://open.bigmodel.cn/pricing (Coding Plan endpoint /api/anthropic)
  *   Anthropic  https://docs.anthropic.com/en/docs/about-claude/models
  *   OpenAI     https://platform.openai.com/docs/models
  *
- * 三条约定：
- *   1. 一个厂商可以有**多条端点**（OpenAI 兼容 / Anthropic 兼容 / Responses），
- *      同一把 Key 能同时驱动它们——所以 endpoints 是数组，不是单个 baseUrl。
- *   2. 计费方案不同则 Key 不同（Token Plan / Coding Plan / 会员），这类拆成独立
- *      preset，用 keyScope 标出来，避免用户拿错 Key 得到 401。
- *   3. 价格单位是「每百万 Token」，货币由 currency 指定；CNY 按设置里的汇率折算成
- *      USD 记账。没有公开刊例价就不写（undefined），界面提示"未定价"，不编数字。
+ * Three conventions:
+ *   1. A vendor can have **multiple endpoints** (OpenAI-compatible / Anthropic-compatible / Responses),
+ *      and the same Key can drive them all — so endpoints is an array, not a single baseUrl.
+ *   2. Different billing plans mean different Keys (Token Plan / Coding Plan / membership); these are split into separate
+ *      presets, marked with keyScope, to avoid users grabbing the wrong Key and getting a 401.
+ *   3. Price unit is "per million Tokens", with the currency given by currency; CNY is converted to
+ *      USD for accounting at the rate in settings. No published list price means leave it out (undefined); the UI shows "unpriced" — don't invent numbers.
  */
 
 export type Currency = 'USD' | 'CNY';
@@ -26,58 +26,58 @@ export type Currency = 'USD' | 'CNY';
 export type { EndpointProtocol, ProviderEndpoint };
 
 export interface PresetModel {
-  /** 请求体 model 字段要填的值 */
+  /** Value to put in the model field of the request body */
   id: string;
   label: string;
-  /** 上下文长度，仅展示 */
+  /** Context length, display only */
   context: string;
-  /** 每百万 Token 输入价（undefined = 官方未公开刊例价，或订阅制无单价） */
+  /** Input price per million Tokens (undefined = no official list price published, or subscription has no per-Token price) */
   input?: number;
-  /** 每百万 Token 输出价 */
+  /** Output price per million Tokens */
   output?: number;
   note?: string;
 }
 
 /**
- * 一个可接入端点。同一厂商可以并列多条，共用同一把 Key。
- * protocol 是上游能力（anthropic / openai / responses），与入站协议 codex 的
- * 换算见 endpointProtocolOf()。
+ * A connectable endpoint. A single vendor may have several in parallel, sharing the same Key.
+ * protocol is the upstream capability (anthropic / openai / responses); its conversion with the inbound protocol codex
+ * is in endpointProtocolOf().
  */
 export type PresetEndpoint = ProviderEndpoint;
 
-/** Key 适用范围：general = 按量付费通用 Key；plan = 套餐/会员专属 Key */
+/** Key scope: general = general pay-as-you-go Key; plan = plan/member-only Key */
 export type KeyScope = 'general' | 'plan';
 
 /**
- * Key 形态识别：同一厂商的套餐 Key 有固定前缀，填错卡片时可以当场拦下来。
- * pattern 是正则（字符串形式，便于通过 /api/providers/presets 送到前端）。
+ * Key shape recognition: a vendor's plan Keys have a fixed prefix, so a wrong card can be rejected on the spot.
+ * pattern is a regex (as a string, so it can be sent to the frontend via /api/providers/presets).
  */
 export interface KeyCrossHint {
   pattern: string;
-  /** 这把 Key 实际该填到哪个方案 */
+  /** Which plan this Key actually belongs in */
   suggestPreset: string;
   message: string;
 }
 
 export interface ProviderPreset {
   key: string;
-  /** 归属厂商，界面按此把多个方案归到同一张卡片 */
+  /** Owning vendor; the UI uses this to group multiple plans into the same card */
   vendor: string;
   name: string;
-  /** 主协议，决定默认鉴权头（x-api-key / Bearer），端点级仍以 endpoint.protocol 为准 */
+  /** Primary protocol, decides the default auth header (x-api-key / Bearer); at endpoint level endpoint.protocol still takes precedence */
   kind: 'openai' | 'anthropic';
-  /** 主端点地址（= endpoints[0].baseUrl），保留给按地址反查与旧数据 */
+  /** Primary endpoint URL (= endpoints[0].baseUrl), kept for reverse lookup by URL and legacy data */
   baseUrl: string;
   endpoints: PresetEndpoint[];
   keyScope: KeyScope;
-  /** Key 作用域提示，界面上直接显示，避免 401 */
+  /** Key scope hint, shown directly in the UI to avoid 401s */
   keyScopeNote?: string;
   docsUrl: string;
   currency: Currency;
-  /** Key 输入框的占位提示，按各家真实格式填 */
+  /** Placeholder hint for the Key input, using each vendor's real format */
   keyPlaceholder: string;
   hint?: string;
-  /** 填错卡片时的当场识别规则，见 KeyCrossHint */
+  /** On-the-spot recognition rule for a Key filled in the wrong card, see KeyCrossHint */
   keyCrossHints?: KeyCrossHint[];
   models: PresetModel[];
 }
@@ -161,7 +161,7 @@ const DEEPSEEK: ProviderPreset = {
   ],
 };
 
-/** 千帆通用按量付费（控制台 API Key，走 /v2 与 /anthropic） */
+/** Qianfan general pay-as-you-go (console API Key, uses /v2 and /anthropic) */
 const QIANFAN: ProviderPreset = {
   key: 'qianfan',
   vendor: 'qianfan',
@@ -188,7 +188,7 @@ const QIANFAN: ProviderPreset = {
   currency: 'CNY',
   keyPlaceholder: 'bce-v3/ALTAK-…（按量付费 Key）',
   hint: '按量付费的 API Key，同一把 Key 两个端点都能用。Token Plan 的 Key 形如 bce-v3/ALTAKSP-…，填在这里会被上游拒绝（token_plan_person_api_key_not_allowed），那类 Key 要选下面的 Token Plan 方案。',
-  // 实测：Token Plan 个人版 Key 固定以 bce-v3/ALTAKSP- 开头，与按量付费的 bce-v3/ALTAK- 可区分
+  // Verified in practice: personal Token Plan Keys always start with bce-v3/ALTAKSP-, distinguishable from the pay-as-you-go bce-v3/ALTAK-
   keyCrossHints: [
     {
       pattern: '^bce-v3/ALTAKSP-',
@@ -210,7 +210,7 @@ const QIANFAN: ProviderPreset = {
   ],
 };
 
-/** 千帆 Token Plan：套餐专属 Key，OpenAI 与 Anthropic 双端点 */
+/** Qianfan Token Plan: plan-only Key, dual OpenAI and Anthropic endpoints */
 const QIANFAN_PLAN: ProviderPreset = {
   key: 'qianfan-plan',
   vendor: 'qianfan',
@@ -254,8 +254,8 @@ const QIANFAN_PLAN: ProviderPreset = {
 };
 
 /**
- * 千帆 Coding Plan：与 Token Plan 是两个独立订阅，专属 Key 只认 /v2/coding 与 /anthropic/coding。
- * 官方原文：OpenAI 完整路径 /v2/coding/chat/completions，Anthropic 完整路径 /anthropic/coding/v1/messages。
+ * Qianfan Coding Plan: a separate subscription from Token Plan; its dedicated Key only works with /v2/coding and /anthropic/coding.
+ * Official text: full OpenAI path /v2/coding/chat/completions, full Anthropic path /anthropic/coding/v1/messages.
  */
 const QIANFAN_CODING: ProviderPreset = {
   key: 'qianfan-coding',
@@ -292,7 +292,7 @@ const QIANFAN_CODING: ProviderPreset = {
   ],
 };
 
-/** Kimi Code：会员权益，双协议 + Responses，Key 在 code.kimi.com 控制台创建 */
+/** Kimi Code: membership benefit, dual protocol + Responses, Key created in the code.kimi.com console */
 const KIMI_CODE: ProviderPreset = {
   key: 'kimi-code',
   vendor: 'kimi',
@@ -326,7 +326,7 @@ const KIMI_CODE: ProviderPreset = {
   ],
 };
 
-/** Kimi 开放平台：按量付费，只有 OpenAI 兼容 */
+/** Kimi open platform: pay-as-you-go, OpenAI-compatible only */
 const MOONSHOT: ProviderPreset = {
   key: 'moonshot',
   vendor: 'kimi',
@@ -345,7 +345,7 @@ const MOONSHOT: ProviderPreset = {
   ],
 };
 
-/** GLM 开放平台：按量付费，OpenAI 兼容 */
+/** GLM open platform: pay-as-you-go, OpenAI-compatible */
 const ZHIPU: ProviderPreset = {
   key: 'zhipu',
   vendor: 'zhipu',
@@ -366,7 +366,7 @@ const ZHIPU: ProviderPreset = {
   ],
 };
 
-/** GLM Coding Plan：订阅套餐，只有 Anthropic 兼容端点 */
+/** GLM Coding Plan: subscription plan, Anthropic-compatible endpoint only */
 const ZHIPU_CODING: ProviderPreset = {
   key: 'zhipu-coding',
   vendor: 'zhipu',
@@ -410,7 +410,7 @@ export const PRESETS: ProviderPreset[] = [
   ZHIPU_CODING,
 ];
 
-/** 首次启动自动播种的方案（其余方案在界面上按需添加） */
+/** Plans auto-seeded on first startup (the rest are added on demand in the UI) */
 export const SEED_PRESET_KEYS = ['anthropic', 'openai', 'deepseek', 'qianfan', 'kimi-code', 'zhipu'];
 
 export function findPreset(key: string | null | undefined): ProviderPreset | null {
@@ -419,8 +419,8 @@ export function findPreset(key: string | null | undefined): ProviderPreset | nul
 }
 
 /**
- * 按 Base URL 反查预设（用于给历史数据补 preset_key）。
- * 先精确匹配；再按地址长度从长到短做前缀匹配，避免 /v2 抢走 /v2/tokenplan/personal。
+ * Reverse-lookup a preset by Base URL (used to fill preset_key for legacy data).
+ * First try an exact match; then prefix-match by URL length from longest to shortest, to avoid /v2 stealing /v2/tokenplan/personal.
  */
 export function presetByBaseUrl(baseUrl: string): ProviderPreset | null {
   const norm = (u: string) => u.trim().replace(/\/+$/, '').toLowerCase();
@@ -439,7 +439,7 @@ export function findPresetModel(preset: ProviderPreset | null, modelId: string):
   return preset.models.find((m) => m.id === modelId) ?? null;
 }
 
-/** 入站协议 → 上游端点协议（codex 在入站叫 codex，上游能力叫 responses） */
+/** Inbound protocol → upstream endpoint protocol (codex is called codex inbound, and responses as an upstream capability) */
 export function endpointProtocolOf(protocol: 'anthropic' | 'openai' | 'codex'): EndpointProtocol {
   return protocol === 'codex' ? 'responses' : protocol;
 }

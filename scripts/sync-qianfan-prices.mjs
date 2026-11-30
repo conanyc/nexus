@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 /**
- * 千帆模型价格同步：抓官网 → 解析 → 更新预设 + 数据库别名价格。
+ * Qianfan model price sync: fetch official site → parse → update presets + database alias prices.
  *
- * 用法：
- *   node scripts/sync-qianfan-prices.mjs              # 预览差异（默认，不写）
- *   node scripts/sync-qianfan-prices.mjs --apply      # 实际写入 presets.ts + 数据库
- *   node scripts/sync-qianfan-prices.mjs --offline F  # 用本地 HTML 文件测试解析，不联网
+ * Usage:
+ *   node scripts/sync-qianfan-prices.mjs              # preview diff (default, no write)
+ *   node scripts/sync-qianfan-prices.mjs --apply      # actually write presets.ts + database
+ *   node scripts/sync-qianfan-prices.mjs --offline F  # test parsing with a local HTML file, no network
  *
- * 口径：活动价优先 + 高峰档（与用户确认一致）；单位统一为 元/百万 Token。
- * 范围：只更新三个千帆预设里【已有】的模型，不新增模型条目。
+ * Pricing: promotional price first + peak tier (as confirmed with user); unit unified as CNY per million tokens.
+ * Scope: only update models already present in the three Qianfan presets; do not add new model entries.
  *
- * 落地两处，缺一不可：
- *   1) server/src/config/presets.ts —— 官方刊例价（新播种/新用户生效）
- *   2) %APPDATA%/ai-node-manager/anm.db 的 model_aliases —— 老用户已播种的别名
- *      （defaultPricing 命中别名即返回，价格 0 会遮蔽预设价，所以必须同步更新）
+ * Two landing spots, both required:
+ *   1) server/src/config/presets.ts —— official list price (applies to new seeds/new users)
+ *   2) model_aliases of %APPDATA%/ai-node-manager/anm.db —— aliases already seeded for existing users
+ *      (defaultPricing returns immediately on alias hit; a price of 0 masks the preset price, so must update in sync)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,10 +29,10 @@ const APPLY = argv.includes('--apply');
 const offlineIdx = argv.indexOf('--offline');
 
 /**
- * 预设 id → 官网版本名的映射（归一化后）。
- * 官网用带日期后缀的版本名（如 DeepSeek-V4-Pro-0813），预设用短名。
- * 这里只补现有模型；官网没有的（ernie-4.5-turbo-128k / deepseek-v3.2 /
- * qwen3-235b / qianfan-code-latest）留空，不猜价。
+ * Mapping of preset id → official-site version name (after normalization).
+ * The site uses version names with date suffixes (e.g. DeepSeek-V4-Pro-0813); presets use short names.
+ * Only existing models are filled in; those absent from the site (ernie-4.5-turbo-128k / deepseek-v3.2 /
+ * qwen3-235b / qianfan-code-latest) are left blank, no price guessed.
  */
 const MODEL_MAP = {
   'ernie-5.5-flash-preview': 'ernie-5.5-flash-preview',
@@ -62,9 +62,9 @@ async function fetchHtml() {
   return await res.text();
 }
 
-/** 从 presets.ts 里解析出三个千帆预设的现有模型（含当前价格），供差异对比 */
+/** Parse the existing models (with current prices) of the three Qianfan presets from presets.ts for diff comparison */
 function currentPresets(src) {
-  // 用与 presets.ts 相同的结构粗解析：定位每个 preset 块的 key 与 models 数组
+  // Rough parse using the same structure as presets.ts: locate the key and models array of each preset block
   const out = new Map();
   const presetPattern = /const\s+(QIANFAN\w*)\s*:\s*ProviderPreset\s*=\s*\{([\s\S]*?)\n\};/g;
   for (const m of src.matchAll(presetPattern)) {
@@ -72,7 +72,7 @@ function currentPresets(src) {
     const key = body.match(/key:\s*'([^']+)'/)?.[1];
     if (!key || !/^qianfan/.test(key)) continue;
     const models = new Map();
-    // 支持单行 { id: 'x', ..., input: 2, output: 8 } 与多行对象
+    // Support both single-line { id: 'x', ..., input: 2, output: 8 } and multi-line objects
     const objPattern = /\{([^{}]*?)\}/g;
     for (const o of body.matchAll(objPattern)) {
       const t = o[1];
@@ -87,7 +87,7 @@ function currentPresets(src) {
   return out;
 }
 
-/** 生成待更新的差异列表 */
+/** Build the diff list to be updated */
 function buildDiff(parsed, presets) {
   const diff = [];
   for (const [presetId, officialId] of Object.entries(MODEL_MAP)) {
@@ -96,7 +96,7 @@ function buildDiff(parsed, presets) {
       diff.push({ presetId, officialId, status: 'skip', reason: '官网未解析到完整价格' });
       continue;
     }
-    // 三个预设里凡是包含该模型的，都算一条更新
+    // Any preset containing this model counts as one update
     for (const [presetKey, models] of presets) {
       if (!models.has(presetId)) continue;
       const cur = models.get(presetId);
@@ -116,16 +116,16 @@ function buildDiff(parsed, presets) {
   return diff;
 }
 
-/** 更新 presets.ts：只改已存在模型对象里的 input/output 数值 */
+/** Update presets.ts: only change the input/output values in existing model objects */
 function patchPresets(src, diff) {
   const updates = diff.filter((d) => d.status === 'update');
   if (!updates.length) return { src, count: 0 };
 
-  // 按 preset 块分段处理，避免跨块误伤
+  // Process by preset block to avoid affecting other blocks
   let out = src;
   const presetPattern = /const\s+(QIANFAN\w*)\s*:\s*ProviderPreset\s*=\s*\{[\s\S]*?\n\};/g;
   const blocks = [...out.matchAll(presetPattern)];
-  // 从后往前替换，避免偏移失效
+  // Replace from back to front to avoid offset invalidation
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
     const key = block[0].match(/key:\s*'([^']+)'/)?.[1];
@@ -134,7 +134,7 @@ function patchPresets(src, diff) {
     if (!mine.length) continue;
     let body = block[0];
     for (const u of mine) {
-      // 定位该模型的对象字面量（id: '...' 所在的 {...}）
+      // Locate the object literal for this model (the {...} containing id: '...')
       const idEsc = u.presetId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const objRe = new RegExp(`\\{[^{}]*id:\\s*'${idEsc}'[^{}]*\\}`, 'g');
       const objs = [...body.matchAll(objRe)];
@@ -147,7 +147,7 @@ function patchPresets(src, diff) {
         obj = obj.replace(/input:\s*[0-9.]+,?\s*/, `input: ${u.newInput}, `);
         obj = obj.replace(/output:\s*[0-9.]+,?\s*/, `output: ${u.newOutput}, `);
       } else {
-        // 无价格字段：插到 id 后
+        // No price field: insert right after id
         obj = obj.replace(/(id:\s*'[^']+',\s*)/, `$1${priceField}`);
       }
       body = body.replace(objs[0][0], obj);
@@ -157,14 +157,14 @@ function patchPresets(src, diff) {
   return { src: out, count: updates.length };
 }
 
-/** 获取数据库路径（与 server/src/core/config.ts 一致） */
+/** Get the database path (consistent with server/src/core/config.ts) */
 function dbPath() {
   const appData = process.env.APPDATA;
   if (!appData) throw new Error('非 Windows 环境：请自行指定数据库路径');
   return path.join(appData, 'ai-node-manager', 'anm.db');
 }
 
-/** 更新数据库里所有千帆提供商的别名价格 */
+/** Update alias prices for all Qianfan providers in the database */
 function patchDatabase(diff) {
   return import('node:sqlite').then(({ DatabaseSync: DB }) => {
     const updates = diff.filter((d) => d.status === 'update');
@@ -174,7 +174,7 @@ function patchDatabase(diff) {
     const db = new DB(file);
     const byProvider = [];
     try {
-      // 取所有千帆提供商（preset_key like qianfan%）
+      // Get all Qianfan providers (preset_key like qianfan%)
       const providers = db
         .prepare("SELECT id, preset_key FROM providers WHERE preset_key LIKE 'qianfan%'")
         .all();

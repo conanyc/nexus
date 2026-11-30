@@ -1,6 +1,6 @@
 /**
- * 领域模型（对应设计文档第 6 章 数据模型）
- * 全部使用 readonly + 纯数据，便于前后端共享契约。
+ * Domain models (correspond to the data model in chapter 6 of the design doc)
+ * All use readonly + plain data, to make the contract easy to share between frontend and backend.
  */
 
 export type NodeType = 'local' | 'remote';
@@ -10,7 +10,7 @@ export interface AnmNode {
   id: string;
   name: string;
   type: NodeType;
-  /** Docker Host 地址（本地为 npipe / unix socket） */
+  /** Docker Host address (npipe / unix socket for local) */
   host: string;
   status: NodeStatus;
   dockerVersion?: string;
@@ -20,12 +20,12 @@ export interface AnmNode {
 export type ContainerStatus = 'running' | 'exited' | 'dead' | 'created' | 'paused';
 
 /**
- * 节点种类。本机 Windows 与 Docker 容器共用 containers 表与 CLI 生命周期接口，
- * 靠 nodeKind 分流执行后端（docker exec / PowerShell）。
+ * Node kinds. Local Windows and Docker containers share the containers table and CLI lifecycle interface,
+ * with nodeKind routing to the appropriate execution backend (docker exec / PowerShell).
  */
 export type NodeKind = 'docker' | 'windows-local';
 
-/** CLI 状态机：unknown → not_installed | installed → configured → ready */
+/** CLI state machine: unknown → not_installed | installed → configured → ready */
 export type CliStatus = 'unknown' | 'not_installed' | 'installed' | 'configured' | 'ready';
 
 export interface AnmContainer {
@@ -33,7 +33,7 @@ export interface AnmContainer {
   name: string;
   image: string;
   nodeId: string;
-  /** docker = 容器；windows-local = 运行本软件的 Windows 宿主机 */
+  /** docker = container; windows-local = the Windows host running this software */
   nodeKind?: NodeKind;
   status: ContainerStatus;
   managed: boolean;
@@ -43,12 +43,12 @@ export interface AnmContainer {
   gatewayConfigured: boolean;
   createdAt: string;
   lastProbeAt: string | null;
-  /** 命中的纳管规则（关键词 / 手动） */
+  /** The management rule that matched (keyword / manual) */
   matchedBy: string | null;
   /**
-   * 容器级模型覆盖：按 CLI 区分的真实模型名，例如
-   * { claude: 'qianfan-code-latest', kimi: 'ernie-5.5-flash-preview' }。
-   * 值空表示沿用该 CLI 所选提供商的默认模型（provider.defaultModel）。
+   * Container-level model override: real model name per CLI, e.g.
+   * { claude: 'qianfan-code-latest', kimi: 'ernie-5.5-flash-preview' }.
+   * An empty value means use the default model of the provider selected for that CLI (provider.defaultModel).
    */
   modelOverrides: Partial<Record<'claude' | 'codex' | 'kimi', string>>;
 }
@@ -56,30 +56,30 @@ export interface AnmContainer {
 export type Protocol = 'anthropic' | 'openai' | 'codex';
 
 /**
- * 上游端点能力。入站的 codex 请求需要上游具备 responses 能力，
- * 两者名字不同，网关靠 endpointProtocolOf() 换算。
+ * Upstream endpoint capability. Inbound codex requests require the upstream to have the responses capability;
+ * the two names differ, and the gateway converts between them via endpointProtocolOf().
  */
 export type EndpointProtocol = 'anthropic' | 'openai' | 'responses';
 
-/** 一个可接入端点：同一厂商可以并列多条，共用同一把 Key */
+/** A connectable endpoint: a single vendor may have several in parallel, sharing the same Key */
 export interface ProviderEndpoint {
   protocol: EndpointProtocol;
   baseUrl: string;
   label: string;
   note?: string;
   /**
-   * 路径拼接方式。
-   *   v1（默认）——按 OpenAI/Anthropic 惯例在 baseUrl 后接 /v1/...，若 baseUrl 已带
-   *               版本段（/v2、/v1beta）则自动去掉 path 里的版本段。
-   *   bare      ——baseUrl 本身已是完整前缀，path 里的 /v1 要去掉。
-   *                千帆的套餐地址就是这样：/v2/coding/chat/completions（无 v1）。
+   * Path join style.
+   *   v1 (default) — following the OpenAI/Anthropic convention, append /v1/... after baseUrl; if baseUrl already has
+   *                  a version segment (/v2, /v1beta), automatically drop the version segment from path.
+   *   bare         — baseUrl itself is already the full prefix, so drop /v1 from path.
+   *                  Qianfan plan URLs are like this: /v2/coding/chat/completions (no v1).
    */
   pathStyle?: 'v1' | 'bare';
   /**
-   * 鉴权头写法。
-   *   auto（默认）——anthropic 协议发 x-api-key，其余发 Authorization: Bearer。
-   *   both        ——两个都发。国产厂商的 anthropic 端点两种写法都收，
-   *                  Claude Code 用 ANTHROPIC_AUTH_TOKEN 走 Bearer，双发能同时兼容。
+   * Auth header style.
+   *   auto (default) — send x-api-key for the anthropic protocol, Authorization: Bearer for the others.
+   *   both           — send both. Domestic vendors' anthropic endpoints accept both styles;
+   *                    Claude Code uses Bearer via ANTHROPIC_AUTH_TOKEN, so sending both covers both cases.
    */
   authStyle?: 'auto' | 'both';
 }
@@ -88,36 +88,36 @@ export interface AICLITool {
   id: 'claude' | 'codex' | 'kimi';
   name: string;
   bin: string;
-  /** 额外探测路径（安装器把二进制放进非 PATH 目录时用，支持 $HOME 展开） */
+  /** Extra probe paths (used when the installer puts binaries in a non-PATH directory; supports $HOME expansion) */
   binPaths?: string[];
   protocol: Protocol;
   /**
-   * 安装方式：
-   *   npm / pip —— 走包管理器，需要对应运行时
-   *   script    —— 官方单文件安装脚本，自带二进制，不需要任何运行时
+   * Install method:
+   *   npm / pip — via a package manager, requires the corresponding runtime
+   *   script    — official single-file install script, bundles its own binary, requires no runtime
    */
   install: { manager: 'npm' | 'pip' | 'script'; pkg: string; command: string };
   /**
-   * npm 官方源不通时的备用镜像（国内加速）。
-   * 只在 manager=npm 且主命令没写 --registry 时自动追加，不改用户的全局 npm 配置。
+   * Fallback mirror when npm's official registry is unreachable (for faster access in China).
+   * Only appended automatically when manager=npm and the main command doesn't specify --registry; does not modify the user's global npm config.
    */
   mirrorRegistry?: string;
-  /** 主安装路线整体失败后的兜底命令（如官方原生安装脚本，自带二进制不依赖 Node） */
+  /** Fallback command if the primary install route fails entirely (e.g. the official native install script, which bundles its own binary and doesn't depend on Node) */
   fallbackCommand?: string;
   configType: 'env' | 'file';
   configPath?: string;
   /**
-   * 需要合并写入的 JSON 设置文件（Claude Code 的 ~/.claude/settings.json）。
-   * 和 configType 无关：Claude 走 env 注入，但 settings.json 还得补首启引导等开关。
+   * JSON settings file to merge into (Claude Code's ~/.claude/settings.json).
+   * Independent of configType: Claude uses env injection, but settings.json still needs onboarding and similar switches filled in.
    */
   settingsPath?: string;
-  /** 安装后需要并入 PATH 的目录（支持 $HOME 展开） */
+  /** Directory to add to PATH after install (supports $HOME expansion) */
   pathEntry?: string;
-  /** 需要的运行时；none 表示零运行时依赖（单二进制分发） */
+  /** Required runtime; none means zero runtime dependencies (single-binary distribution) */
   requiresRuntime: 'node' | 'python' | 'none';
-  /** 运行时最低版本，形如 "22.19"；低于它就要自动补装/升级 */
+  /** Minimum runtime version, e.g. "22.19"; below it, auto-install/upgrade is triggered */
   minRuntime?: string;
-  /** 安装后的自检命令，退出码 0 视为可执行 */
+  /** Post-install self-check command; exit code 0 means executable */
   verifyCommand?: string;
   docsUrl: string;
 }
@@ -127,31 +127,31 @@ export interface ModelAlias {
   providerId: string;
   alias: string;
   realModel: string;
-  /** 每百万 Token 价格，单位见 currency */
+  /** Price per million Tokens; unit is given by currency */
   inputPrice: number;
   outputPrice: number;
-  /** 定价货币：USD 直接记账，CNY 按设置里的汇率折算 */
+  /** Pricing currency: USD is accounted directly, CNY is converted at the rate in settings */
   currency: 'USD' | 'CNY';
 }
 
 export interface ModelProvider {
   id: string;
   name: string;
-  /** 主协议，决定默认鉴权头；实际能否接某类请求看 endpoints */
+  /** Primary protocol, decides the default auth header; whether a request type is actually accepted depends on endpoints */
   kind: 'anthropic' | 'openai';
-  /** 主端点地址（= endpoints[0].baseUrl），保留给按地址反查 */
+  /** Primary endpoint URL (= endpoints[0].baseUrl), kept for reverse lookup by URL */
   baseUrl: string;
-  /** 该 Key 能驱动哪些上游端点（协议 + 地址），至少一条 */
+  /** Which upstream endpoints this Key can drive (protocol + URL), at least one */
   endpoints: ProviderEndpoint[];
-  /** Key 适用范围：general = 按量付费，plan = 套餐/会员专属 */
+  /** Key scope: general = pay-as-you-go, plan = plan/member-only */
   keyScope: 'general' | 'plan';
-  /** 内置预设标识（deepseek / qianfan / …），自定义提供商为空 */
+  /** Built-in preset identifier (deepseek / qianfan / …), empty for custom providers */
   presetKey: string | null;
-  /** 该提供商的默认真实模型名；容器接入时默认钉它，为空则回退到第一个别名 */
+  /** The provider's default real model name; pinned by default when a container connects, falls back to the first alias if empty */
   defaultModel: string | null;
-  /** 是否存在真实 Key（明文永不返回给前端） */
+  /** Whether a real Key exists (plaintext is never returned to the frontend) */
   hasKey: boolean;
-  /** 模拟上游：无需真实 Key，用于联调与演示 */
+  /** Mock upstream: no real Key required, used for integration testing and demos */
   simulated: boolean;
   enabled: boolean;
   createdAt: string;
@@ -197,32 +197,32 @@ export interface GatewayStatus {
 }
 
 export interface Settings {
-  /** 纳管关键词（容器名或镜像名包含即自动纳管） */
+  /** Management keywords (a container name or image name containing one is automatically brought under management) */
   keywords: string[];
   apiPort: number;
   gatewayPort: number;
   gatewayBind: string;
-  /** 容器内访问网关使用的主机名（Docker Desktop: host.docker.internal） */
+  /** Hostname used by the container to reach the gateway (Docker Desktop: host.docker.internal) */
   publicHost: string;
-  /** 自动探测新纳管容器 */
+  /** Auto-probe newly managed containers */
   autoProbe: boolean;
-  /** 每个 CLI 的安装命令覆盖（留空则用目录默认） */
+  /** Per-CLI install command override (leave empty to use the catalog default) */
   installOverrides: Record<string, string>;
-  /** 1 美元兑多少人民币：美元定价的模型按此折算成人民币记账（默认 7.1） */
+  /** How many CNY one USD is worth: USD-priced models are converted to CNY for accounting at this rate (default 7.1) */
   usdCnyRate: number;
-  /** 界面主题：浅色 / 深色 / 跟随系统 */
+  /** UI theme: light / dark / follow system */
   theme: 'light' | 'dark' | 'system';
-  /** 界面语言 */
+  /** UI language */
   language: 'zh' | 'en';
-  /** 开机自启（Electron 桌面端生效，服务端仅持久化） */
+  /** Launch at startup (takes effect in the Electron desktop app; the server only persists it) */
   launchAtStartup: boolean;
-  /** 启动时最小化到托盘 */
+  /** Minimize to tray on startup */
   startMinimized: boolean;
-  /** 已经自动补过的内置供应商，避免用户删掉后又长回来 */
+  /** Built-in providers already auto-seeded, to prevent them from reappearing after the user deletes them */
   seededPresets: string[];
   /**
-   * 内置端点的刷新版本。预设里的端点地址/拼接方式改过之后（比如千帆套餐地址
-   * 被确认不带 v1），老库里的 endpoints JSON 会停在旧值，靠这个版本号刷新一次。
+   * Refresh revision for built-in endpoints. After endpoint URLs / join styles in presets change (e.g. a Qianfan plan URL
+   * is confirmed not to include v1), the endpoints JSON in old databases stays at the old value; this revision triggers one refresh.
    */
   endpointsRev: number;
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * 一体化构建：前端静态产物 + 服务端单文件产物。
+ * One-shot build: frontend static assets + single-file server bundle.
  *
- * 不用 `npm run a && npm run b` 的嵌套写法：在部分环境（例如经 cmd.exe 派生的
- * 子进程）PATH 里可能找不到 npm 自身，导致中间步骤莫名失败。这里直接调用
- * vite / esbuild 的 JS 入口，跨平台且不依赖 shell 解析。
+ * Avoid the nested `npm run a && npm run b` pattern: in some environments (e.g. child processes spawned via cmd.exe),
+ * npm itself may not be found on PATH, causing intermediate steps to fail inexplicably. Instead, call the
+ * vite / esbuild JS entry points directly — cross-platform and independent of shell parsing.
  *
- * 用法：node scripts/build.mjs [web|server|all]（默认 all）
+ * Usage: node scripts/build.mjs [web|server|all] (default: all)
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

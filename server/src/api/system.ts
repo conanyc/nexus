@@ -1,13 +1,13 @@
 /**
- * 系统级能力：版本信息、数据备份/恢复、日志检索。
- * 只被管理面 http.ts 调用；所有路径基于 core/config.ts 的 paths，防止越界。
+ * System-level capabilities: version info, data backup/restore, log search.
+ * Called only by the management-side http.ts; all paths are based on the paths from core/config.ts to prevent escaping the data directory.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { db } from '../db.ts';
 import { paths, dataDir, loadSettings } from '../core/config.ts';
 
-/** 备份包版本，恢复时校验 */
+/** Backup package version, validated on restore */
 const BACKUP_VERSION = 1;
 
 export interface VersionInfo {
@@ -35,11 +35,11 @@ export function versionInfo(): VersionInfo {
   };
 }
 
-/** 备份数据目录里的关键文件；db 用 VACUUM INTO 生成一致性快照，避免 WAL 读到半截数据 */
+/** Key files in the data directory; db uses VACUUM INTO to produce a consistent snapshot, avoiding partial WAL reads */
 export async function createBackup(): Promise<{ fileName: string; data: string; files: string[] }> {
   const files: Record<string, string> = {};
 
-  // 数据库快照（含 WAL 内容）：SQLite 的 VACUUM INTO 生成一致性副本
+  // Database snapshot (including WAL contents): SQLite's VACUUM INTO produces a consistent copy
   const snapPath = path.join(dataDir(), `.backup-${Date.now()}.db`);
   try {
     db.exec(`VACUUM INTO '${snapPath.replace(/'/g, "''")}'`);
@@ -48,7 +48,7 @@ export async function createBackup(): Promise<{ fileName: string; data: string; 
     try {
       fs.unlinkSync(snapPath);
     } catch {
-      /* 忽略 */
+      /* ignore */
     }
   }
 
@@ -72,9 +72,9 @@ export async function createBackup(): Promise<{ fileName: string; data: string; 
 }
 
 /**
- * 恢复备份：校验包结构后覆盖关键文件。
- * 覆盖前把当前数据目录里的同名文件另存为 .before-restore-<时间戳>，便于回滚。
- * 数据库恢复需要重启服务进程才能生效（返回值里明确告知）。
+ * Restore a backup: validate the package structure, then overwrite the key files.
+ * Before overwriting, save same-named files in the current data directory as .before-restore-<timestamp> for easy rollback.
+ * Database restore only takes effect after restarting the service process (explicitly stated in the return value).
  */
 export function restoreBackup(base64: string): { restored: string[]; needRestart: boolean } {
   let payload: any;
@@ -99,7 +99,7 @@ export function restoreBackup(base64: string): { restored: string[]; needRestart
       try {
         fs.copyFileSync(target, `${target}.before-restore-${stamp}`);
       } catch {
-        /* 忽略：备份失败不阻断恢复 */
+        /* ignore: a failed backup must not block the restore */
       }
     }
     fs.writeFileSync(target, Buffer.from(raw, 'base64'));
@@ -107,7 +107,7 @@ export function restoreBackup(base64: string): { restored: string[]; needRestart
   return { restored: names, needRestart: true };
 }
 
-/** 应用日志：优先读活动表；level 过滤；不返回密钥等敏感内容 */
+/** Application logs: read the activity table first; filter by level; never return secrets or other sensitive content */
 export function queryLogs(opts: { level?: string; limit?: number; kind?: string } = {}) {
   const limit = Math.min(Math.max(Number(opts.limit ?? 100), 1), 500);
   const clauses: string[] = [];

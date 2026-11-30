@@ -1,11 +1,11 @@
 /**
- * SQLite 持久化层（node:sqlite，零外部依赖）。
- * 表结构：
- *   containers     纳管容器的运行期状态（CLI 状态、虚拟 Key、最后探测时间）
- *   providers      模型提供商（真实 Key 加密存储）
- *   model_aliases  模型别名 → 真实模型 + 定价
- *   usage_records  网关计量流水
- *   activity       操作与事件日志（UI 活动流）
+ * SQLite persistence layer (node:sqlite, zero external dependencies).
+ * Tables:
+ *   containers     runtime state of managed containers (CLI status, virtual key, last probe time)
+ *   providers      model providers (real keys stored encrypted)
+ *   model_aliases  model aliases → real models + pricing
+ *   usage_records  gateway metering records
+ *   activity       operation and event logs (UI activity feed)
  */
 import { DatabaseSync } from 'node:sqlite';
 import { paths, loadSettings } from './core/config.ts';
@@ -94,8 +94,8 @@ CREATE TABLE IF NOT EXISTS meta (
 `);
 
 /**
- * 轻量迁移：老版本库补列（SQLite 没有 IF NOT EXISTS 语法，先查 table_info）。
- * 只加列不改数据，失败也不阻塞启动。
+ * Lightweight migration: add missing columns to older databases (SQLite has no IF NOT EXISTS for columns, so check table_info first).
+ * Only adds columns, never changes data, and failures do not block startup.
  */
 function ensureColumn(table: string, column: string, ddlType: string): void {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -103,20 +103,20 @@ function ensureColumn(table: string, column: string, ddlType: string): void {
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddlType}`);
 }
 
-// 内置提供商标识：用于给界面提供模型清单，历史数据显示为空
+// Built-in provider identifier: used to supply the model list to the UI; shown empty for historical data
 ensureColumn('providers', 'preset_key', 'TEXT');
-// 端点表（JSON）：一个厂商可有多条端点，共用同一把 Key
+// Endpoints column (JSON): one provider may have multiple endpoints sharing the same key
 ensureColumn('providers', 'endpoints', 'TEXT');
-// Key 作用域：general（按量付费）/ plan（套餐或会员专属 Key）
+// Key scope: general (pay-as-you-go) / plan (subscription or member-only key)
 ensureColumn('providers', 'key_scope', "TEXT NOT NULL DEFAULT 'general'");
-// 计价货币：USD / CNY（人民币按设置里的汇率折算成美元记账）
+// Pricing currency: USD / CNY (CNY is converted to USD for accounting using the rate in settings)
 ensureColumn('model_aliases', 'currency', "TEXT NOT NULL DEFAULT 'USD'");
-// 提供商默认模型：容器接入该厂商时默认钉这个模型
+// Provider default model: pinned by default when a container connects to this provider
 ensureColumn('providers', 'default_model', 'TEXT');
-// 容器级模型覆盖（按 CLI 区分的 JSON map）
+// Container-level model overrides (JSON map keyed by CLI)
 ensureColumn('containers', 'model_overrides', 'TEXT');
 
-/** 清理 30 天前的流水与活动记录，避免单机库无限膨胀 */
+/** Prune metering records and activity older than 30 days to prevent unbounded growth of the local database */
 export function pruneOldData(days = 90): void {
   const cutoff = new Date(Date.now() - days * 864e5).toISOString();
   db.prepare('DELETE FROM usage_records WHERE ts < ?').run(cutoff);
@@ -128,9 +128,9 @@ export function nowIso(): string {
 }
 
 /**
- * 一次性迁移：v1 的 estimated_cost 是美元口径（人民币模型先除以汇率），
- * v2 起统一人民币记账。用 meta 表打标记，保证只跑一次。
- * 历史流水未逐条记录当时汇率，按当前设置汇率统一换算（近似，误差仅在汇率变动期间）。
+ * One-time migration: in v1, estimated_cost was denominated in USD (CNY-priced models were first divided by the exchange rate);
+ * from v2 onward everything is accounted in CNY. A marker in the meta table ensures this runs only once.
+ * Historical records did not store the rate per row, so a uniform conversion uses the current rate from settings (approximate; error limited to periods when the rate changed).
  */
 (function migrateCostCurrencyToCny(): void {
   const KEY = 'cost_currency';

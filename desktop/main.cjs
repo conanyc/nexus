@@ -1,18 +1,18 @@
 /**
- * Nexus · 桌面版主进程
+ * Nexus · desktop main process
  *
- * 结构：
- *   Electron 主进程（窗口 / 托盘 / 菜单）
- *     └─ 子进程：server/dist/server.mjs（用 process.execPath + ELECTRON_RUN_AS_NODE
- *        以纯 Node 模式运行，内置 node:sqlite 与网关监听）
+ * Structure:
+ *   Electron main process (window / tray / menu)
+ *     └─ child process: server/dist/server.mjs (run with process.execPath + ELECTRON_RUN_AS_NODE
+ *        in pure Node mode, with built-in node:sqlite and the gateway listener)
  *
- * 为什么用子进程而不是主进程内直接跑服务端：
- *   1. 服务端持有 SQLite 句柄与 Docker 事件流，独立进程崩溃不会带走界面；
- *   2. 日志可单独落盘，用户可自行查看排障；
- *   3. 关闭窗口 → 主进程退出 → 子进程随之结束，不留僵尸进程。
+ * Why a child process instead of running the server inside the main process:
+ *   1. The server holds SQLite handles and Docker event streams; a crash in a separate process won't take down the UI;
+ *   2. Logs can be written to disk separately so users can inspect them for troubleshooting;
+ *   3. Closing the window → main process exits → child process ends with it, leaving no zombie processes.
  *
- * 数据目录沿用命令行版的 %APPDATA%\ai-node-manager，
- * 因此桌面版与 `npm start` 共享同一份数据库、密钥与设置。
+ * The data directory follows the CLI version's %APPDATA%\ai-node-manager,
+ * so the desktop app shares the same database, keys and settings as `npm start`.
  */
 'use strict';
 
@@ -48,7 +48,7 @@ const paths = {
 };
 
 /* ------------------------------------------------------------------ *
- * 日志
+ * Logging
  * ------------------------------------------------------------------ */
 let logStream = null;
 
@@ -72,7 +72,7 @@ function log(line) {
 }
 
 /* ------------------------------------------------------------------ *
- * 设置读取（只取端口，其余由服务端自己管）
+ * Settings read (ports only; everything else is managed by the server)
  * ------------------------------------------------------------------ */
 function readPorts() {
   const fallback = { apiPort: 8789, gatewayPort: 8899 };
@@ -88,7 +88,7 @@ function readPorts() {
 }
 
 /* ------------------------------------------------------------------ *
- * 服务端子进程
+ * Server child process
  * ------------------------------------------------------------------ */
 let server = null;
 let serverExited = false;
@@ -194,7 +194,7 @@ async function waitForServer(port, timeoutMs = 45_000) {
 }
 
 /* ------------------------------------------------------------------ *
- * 窗口
+ * Window
  * ------------------------------------------------------------------ */
 let win = null;
 let tray = null;
@@ -217,7 +217,7 @@ function saveState() {
       JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() }, null, 2),
     );
   } catch {
-    /* 状态文件写不进去不影响使用 */
+    /* Failure to write the state file does not affect usage */
   }
 }
 
@@ -272,7 +272,7 @@ function createWindow() {
   win.on('move', saveState);
   win.on('close', saveState);
 
-  // 外链走系统浏览器；站内导航一律留在窗口内
+  // External links open in the system browser; in-app navigation always stays inside the window
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\/(127\.0\.0\.1|localhost)/.test(url)) {
       win.loadURL(url);
@@ -288,7 +288,7 @@ function createWindow() {
     }
   });
 
-  // F12 / Ctrl+Shift+I 开发者工具，Ctrl+R 刷新
+  // F12 / Ctrl+Shift+I for DevTools, Ctrl+R to reload
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
@@ -379,7 +379,7 @@ function buildTray() {
 }
 
 /* ------------------------------------------------------------------ *
- * 生命周期
+ * Lifecycle
  * ------------------------------------------------------------------ */
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -437,7 +437,7 @@ if (!app.requestSingleInstanceLock()) {
     });
   });
 
-  // 关窗口即退出（托盘仍有「打开控制台」，但退出后服务端一并停止）
+  // Closing the window quits the app (the tray still has "Open Console", but the server stops on exit as well)
   app.on('window-all-closed', () => app.quit());
 
   let cleaned = false;

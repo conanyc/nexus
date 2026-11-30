@@ -1,5 +1,5 @@
 import { tr, trt } from './i18n.ts';
-/** 展示层格式化：所有数字统一走这里，保证表格列宽稳定 */
+/** Presentation-layer formatting: all numbers go through here to keep table column widths stable */
 
 export function fmtTokens(n: number): string {
   if (!n) return '0';
@@ -8,7 +8,7 @@ export function fmtTokens(n: number): string {
   return `${(n / 1_000_000).toFixed(2)}M`;
 }
 
-/** 成本统一以人民币展示（账本也是人民币口径） */
+/** Costs are always displayed in CNY (the ledger is also in CNY) */
 export function fmtCost(n: number): string {
   if (!n) return '¥0.00';
   if (n < 0.01) return `¥${n.toFixed(4)}`;
@@ -52,7 +52,7 @@ export function fmtBucket(bucket: string, withHour: boolean): string {
   return bucket.slice(5);
 }
 
-/** 延迟展示：本地模拟上游通常 <1ms，避免显示 0ms 引起误解 */
+/** Latency display: local simulated upstream is usually <1ms, avoid showing 0ms which can mislead */
 export function fmtLatency(ms: number, requests: number): string {
   if (!requests) return '—';
   if (ms <= 0) return '<1ms';
@@ -84,7 +84,7 @@ export const CLI_LABEL: Record<string, string> = {
   kimi: 'Kimi CLI',
 };
 
-/** Docker 容器状态的中文标签 */
+/** Chinese labels for Docker container statuses */
 const CONTAINER_STATUS_META: Record<string, { label: string; tone: 'ok' | 'warn' | 'err' | 'muted' }> = {
   running: { label: "运行中", tone: 'ok' },
   created: { label: "已创建", tone: 'warn' },

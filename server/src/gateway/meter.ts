@@ -1,13 +1,13 @@
 /**
- * Token 计量与成本核算（设计文档 3.3）
- * 支持：非流式 JSON、Anthropic SSE、OpenAI SSE、Responses API SSE。
- * SSE 中 usage 是「累计值」，因此统一取 max。
+ * Token metering and cost accounting (design doc 3.3)
+ * Supports: non-streaming JSON, Anthropic SSE, OpenAI SSE, Responses API SSE.
+ * In SSE, usage is cumulative, so always take the max.
  */
 import type { Protocol } from '../domain/types.ts';
 
 export function estimateTokens(text: string): number {
   if (!text) return 0;
-  // 粗略估算：英文 ~4 字符/token，中文 ~1.5 字符/token
+  // Rough estimate: English ~4 chars/token, Chinese ~1.5 chars/token
   let cjk = 0;
   for (const ch of text) if (ch.charCodeAt(0) > 0x2e80) cjk++;
   const latin = text.length - cjk;
@@ -21,7 +21,7 @@ export interface UsageSnapshot {
   counted: boolean;
 }
 
-/** 从任意上游响应体（JSON 或 SSE data 行）中抽取 usage */
+/** Extract usage from any upstream response body (JSON or SSE data lines) */
 export function extractUsage(json: unknown): UsageSnapshot | null {
   if (!json || typeof json !== 'object') return null;
   const o = json as Record<string, any>;
@@ -77,7 +77,7 @@ export class UsageMeter {
         try {
           const json = JSON.parse(payload);
           this.merge(extractUsage(json));
-          // 统计输出文本长度，用于无 usage 时的兜底估算
+          // Count output text length for fallback estimation when usage is absent
           const deltaText =
             json?.delta?.text ??
             json?.delta?.content ??
@@ -86,7 +86,7 @@ export class UsageMeter {
             '';
           if (typeof deltaText === 'string') this.textChars += deltaText.length;
         } catch {
-          /* 忽略非 JSON 事件行 */
+          /* Ignore non-JSON event lines */
         }
       }
     } else {
@@ -112,7 +112,7 @@ export class UsageMeter {
         const content = JSON.stringify(json?.content ?? json?.choices ?? json?.output ?? '');
         this.textChars = Math.max(this.textChars, content.length);
       } catch {
-        /* 非 JSON 响应（错误页等） */
+        /* Non-JSON responses (error pages, etc.) */
       }
     }
     const estimatedOutput = this.snap.counted ? this.snap.outputTokens : estimateTokens('x'.repeat(this.textChars));
@@ -126,7 +126,7 @@ export class UsageMeter {
   }
 }
 
-/** 每百万 Token 价格 → 单次成本（与入参同币种；调用方保证入参是人民币） */
+/** Price per million tokens → per-request cost (same currency as inputs; caller ensures inputs are CNY) */
 export function costOf(inputTokens: number, outputTokens: number, inputPrice: number, outputPrice: number): number {
   return (inputTokens / 1e6) * inputPrice + (outputTokens / 1e6) * outputPrice;
 }

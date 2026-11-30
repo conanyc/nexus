@@ -5,7 +5,7 @@ import { applyCachedTheme } from './lib/theme.ts';
 import { initLang } from './lib/i18n.ts';
 import './styles.css';
 
-// 首屏同步应用缓存的主题与语言，避免闪白/闪文
+// Synchronously apply the cached theme and language on first paint to avoid a white flash / flash of untranslated text
 applyCachedTheme();
 initLang();
 

@@ -1,6 +1,6 @@
 /**
- * Docker Engine Adapter —— 直接走 Engine API，不依赖 docker CLI 可执行文件。
- * 支持 npipe（Windows）/ unix socket / tcp 三种宿主。
+ * Docker Engine Adapter — talks directly to the Engine API, no dependency on the docker CLI executable.
+ * Supports three host types: npipe (Windows), unix socket, and tcp.
  */
 import http from 'node:http';
 import os from 'node:os';
@@ -27,7 +27,7 @@ function resolveEndpoint(): { socketPath?: string; host?: string; port?: number 
 
 export class DockerEngine {
   private ep = resolveEndpoint();
-  /** 展示用的宿主描述 */
+  /** Host description for display */
   readonly hostLabel = this.describe();
 
   private describe(): string {
@@ -35,7 +35,7 @@ export class DockerEngine {
     return `tcp://${this.ep.host}:${this.ep.port}`;
   }
 
-  /** 底层请求，返回状态码 + 原始 body */
+  /** Low-level request, returns status code + raw body */
   private send(
     method: string,
     path: string,
@@ -106,8 +106,8 @@ export class DockerEngine {
   }
 
   /**
-   * 在容器内执行命令（等价 docker exec）。
-   * 使用 Tty:true 让输出为原始字节流，省掉 8 字节多路复用头解析。
+   * Execute a command inside a container (equivalent to docker exec).
+   * Use Tty:true so output is a raw byte stream, avoiding 8-byte multiplexing header parsing.
    */
   async exec(
     containerId: string,
@@ -130,7 +130,7 @@ export class DockerEngine {
     return res.Id;
   }
 
-  /** 启动 exec 并收集输出，直到流关闭或超时 */
+  /** Start the exec and collect output until the stream closes or times out */
   startExec(execId: string, timeoutMs = 120000): Promise<string> {
     return new Promise((resolve, reject) => {
       const payload = Buffer.from(JSON.stringify({ Detach: false, Tty: true }));
@@ -160,8 +160,8 @@ export class DockerEngine {
   }
 
   /**
-   * 监听 /events 容器事件流（流程 A 的触发源）。
-   * 断线自动重连，返回停止函数。
+   * Listen to the /events container event stream (the trigger source for flow A).
+   * Automatically reconnects on disconnect; returns a stop function.
    */
   streamEvents(onEvent: (e: DockerEventRaw) => void, onError: (e: Error) => void): () => void {
     const filters = encodeURIComponent(JSON.stringify({ type: ['container'] }));
@@ -181,7 +181,7 @@ export class DockerEngine {
             try {
               onEvent(JSON.parse(line) as DockerEventRaw);
             } catch {
-              /* 忽略半包 */
+              /* Ignore partial chunks */
             }
           }
         });

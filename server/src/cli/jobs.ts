@@ -1,6 +1,6 @@
 /**
- * CLI 任务队列：安装等长耗时操作走后台任务，进度通过 SSE 推送。
- * 抽成独立模块，容器版与 Windows 本机版安装器共用。
+ * CLI job queue: long-running operations such as installs run as background jobs, with progress pushed via SSE.
+ * Extracted into a separate module shared by the container and Windows-local installers.
  */
 import { emit } from '../core/events.ts';
 

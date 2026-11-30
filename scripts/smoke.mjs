@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * 端到端冒烟校验
- *   虚拟 Key 鉴权 → 协议适配 → Token 计量 → 成本核算 → SQLite 落库
+ * End-to-end smoke test
+ *   Virtual Key auth → protocol adaptation → Token metering → cost accounting → SQLite persistence
  *
- * 有真实 Key 的提供商优先：用它的模型名打真实上游；没有才落到模拟上游。
- * 以前固定用 fast / openai-fast 这些内置别名，一旦用户配了真实 Key，别名会被
- * 改投到真上游，而上游不认这些名字，冒烟就会红得莫名其妙。
+ * Providers with a real Key take priority: use their model names against the real upstream; only fall back to the mock upstream when there is none.
+ * Previously we hard-coded built-in aliases like fast / openai-fast. Once a user configured a real Key, those aliases would be
+ * rerouted to the real upstream, which does not recognize those names, making the smoke test fail for no obvious reason.
  *
- * 用法：npm run smoke   （需先 npm start 或 npm run dev）
+ * Usage: npm run smoke   (run npm start or npm run dev first)
  */
 import process from 'node:process';
 
@@ -101,18 +101,18 @@ const main = async () => {
     return r.body.error.type;
   });
 
-  // 计量校验的起点：本次脚本会发 4 个计费请求，用前后差值断言，避免依赖历史数据
+  // Starting point for metering checks: this script sends 4 billable requests, so we assert on the before/after delta to avoid relying on historical data
   const usageBefore = (await getJson(`${API}/api/usage/summary?range=24h`)).body.requests;
 
-  /** 为某个协议挑一个「真实上游认得的模型名」；没有真实上游时退回内置别名（走模拟） */
+  /** Pick a "model name recognized by the real upstream" for a protocol; fall back to a built-in alias (mock route) when no real upstream exists */
   const providersResp = await getJson(`${API}/api/providers`);
   const providerList = Array.isArray(providersResp.body) ? providersResp.body : [];
   const presetsResp = await getJson(`${API}/api/providers/presets`);
   const presetList = Array.isArray(presetsResp.body) ? presetsResp.body : [];
 
-  // 冒烟验证的是「网关链路」，不是某家厂商的公网可达性。库里可能同时有
-  // 「填了 Key 但上游连不通」和「实际可用」两张真卡，先实测端点再选，
-  // 否则一个 ETIMEDOUT 就会把不相关的一项染红。
+  // The smoke test verifies the gateway path, not a vendor's public reachability. The library may contain both
+  // a real card "with a Key but an unreachable upstream" and one that "actually works", so probe endpoints before choosing,
+  // otherwise a single ETIMEDOUT turns an unrelated item red.
   const probeCache = new Map();
   const probeProvider = async (p) => {
     if (probeCache.has(p.id)) return probeCache.get(p.id);
@@ -202,15 +202,15 @@ const main = async () => {
     const after = await getJson(`${API}/api/usage/summary?range=24h`);
     baseline = after.body.requests;
     const delta = baseline - usageBefore;
-    // 本次共 4 个计费请求：anthropic 非流式 / anthropic 流式 / openai / codex
+    // 4 billable requests in total: anthropic non-streaming / anthropic streaming / openai / codex
     if (delta < 4) throw new Error(`本应新增 4 条，实际新增 ${delta} 条（${usageBefore} → ${baseline}）`);
     const cost = after.body.cost;
     if (cost < 0) throw new Error('成本为负');
     return `新增 ${delta} 条（累计 ${baseline}） · 成本 ¥${cost.toFixed(5)} · 平均延迟 ${after.body.avgLatency}ms`;
   });
 
-  // P0 回归：Codex 的 responses 请求不能被静默发给只会 chat/completions 的厂商，
-  // 否则用户拿到的是上游 404，网关侧看不出是选错了上游。
+  // P0 regression: Codex responses requests must not be silently sent to a vendor that only handles chat/completions,
+  // otherwise the user gets an upstream 404 and the gateway side shows no sign that the wrong upstream was chosen.
   await check('协议分路：缺少 Responses 端点时明确拒绝', async () => {
     const r = await getJson(`${GW}/codex/v1/responses`, {
       method: 'POST',

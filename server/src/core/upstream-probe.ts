@@ -1,16 +1,16 @@
 /**
- * 上游端点健康探测（供管理面「测试连接」和 CLI 配置时的自动择良共用）。
+ * Upstream endpoint health probe (shared by the management-plane "Test connection" and automatic best-upstream selection during CLI configuration).
  *
- * 探的是**真实业务路径**（/v1/messages、/v1/chat/completions、/v1/responses），
- * 故意发一个空壳请求：
- *   400/422 —— 路径对了，请求体被上游驳回（预期结果，不产生计费）
- *   401/403 —— 端点存在，但 Key 不被接受（该端点的 Key 作用域填错了）
- *   404/405 —— 路径不存在，基本可以断定端点地址写错
- * 早先版本探 /v1/models，很多厂商不开放这个接口，404 会被误判成"可达"，
- * 掩盖地址拼错的问题（千帆套餐地址就踩过）。
+ * It probes **real business paths** (/v1/messages, /v1/chat/completions, /v1/responses),
+ * deliberately sending an empty shell request:
+ *   400/422 - path is correct, but the request body was rejected by the upstream (expected result, no billing)
+ *   401/403 - endpoint exists but the Key is not accepted (wrong Key scope for this endpoint)
+ *   404/405 - path does not exist; the endpoint address is almost certainly wrong
+ * Earlier versions probed /v1/models, which many vendors do not expose; a 404 was misjudged as "reachable",
+ * masking misspelled addresses (the Qianfan plan address hit this).
  *
- * 网络层失败（超时/断连）自动重试一次：上游 CDN 普遍双节点，偶发单边抖动
- * 不该被判成"端点不可用"。HTTP 状态错误是确定性结果，不重试。
+ * Network-layer failures (timeout/disconnect) are retried once: upstream CDNs generally have two nodes, so an occasional
+ * one-sided glitch should not be judged "endpoint unavailable". HTTP status errors are deterministic and are not retried.
  */
 import { targetUrl } from '../gateway/url.ts';
 import { findPreset } from '../config/presets.ts';
@@ -23,7 +23,7 @@ const probeBody = (protocol: string, model: string): unknown => {
   return { model, messages: [] };
 };
 
-/** 单个端点的探测结果；suggestPreset 有值时界面会显示「一键改填到 XX 方案」 */
+/** Probe result for a single endpoint; when suggestPreset has a value, the UI shows "one-click change to the XX plan" */
 export interface ProbeResult {
   label: string;
   protocol: string;
@@ -31,7 +31,7 @@ export interface ProbeResult {
   ok: boolean;
   message: string;
   latencyMs: number;
-  /** 上游原始错误码，用于判断要不要换模型重探 */
+  /** Raw upstream error code, used to decide whether to retry with a different model */
   code?: string;
   suggestPreset?: string;
 }
@@ -43,7 +43,7 @@ export async function probeEndpoint(ep: ProviderEndpoint, key: string, model: st
   const headers: Record<string, string> = {
     'content-type': 'application/json',
   };
-  // 与转发保持一致的鉴权方式：国产 anthropic 端点两种写法都收，双发才能验出 Key 作用域问题
+  // Use the same auth style as forwarding: domestic anthropic endpoints accept both forms, so send both to detect Key scope issues
   if (ep.protocol === 'anthropic') headers['x-api-key'] = key;
   else headers.authorization = `Bearer ${key}`;
   if (ep.authStyle === 'both') {
@@ -56,7 +56,7 @@ export async function probeEndpoint(ep: ProviderEndpoint, key: string, model: st
     ep.protocol === 'anthropic' ? '/v1/messages' : ep.protocol === 'responses' ? '/v1/responses' : '/v1/chat/completions';
   const url = targetUrl(ep, probePath);
 
-  /** 单趟探测：拿到 HTTP 响应走结果分支；网络层异常（超时/断连）交给外层重试 */
+  /** Single probe pass: an HTTP response goes to the result branch; network-layer exceptions (timeout/disconnect) are left to the outer retry */
   const runOnce = async (): Promise<
     { kind: 'result'; result: ProbeResult } | { kind: 'network'; error: Error; aborted: boolean }
   > => {
@@ -77,7 +77,7 @@ export async function probeEndpoint(ep: ProviderEndpoint, key: string, model: st
           result: { label: ep.label, protocol: ep.protocol, status: res.status, ok: true, message: '端点可达（实现了空请求）', latencyMs },
         };
       }
-      // 非 2xx 时读一下响应体：上游的错误码比 HTTP 状态码有用得多
+      // On non-2xx, read the response body: upstream error codes are far more useful than HTTP status codes
       const bodyText = await res.text().catch(() => '');
       const hint = explainUpstreamAuthError(bodyText);
       const code = upstreamErrorCode(bodyText) ?? undefined;
@@ -145,8 +145,8 @@ export async function probeEndpoint(ep: ProviderEndpoint, key: string, model: st
     }
   };
 
-  // 网络层失败自动重试一次：CDN 双节点下偶发单边抖动（超时/断连）一次重试即可抹平。
-  // HTTP 状态错误（401/404/套餐不支持等）是确定性结果，不重试，避免对真实上游重复打请求。
+  // Network-layer failures are retried once: under dual-node CDNs, an occasional one-sided glitch (timeout/disconnect) is smoothed out by one retry.
+  // HTTP status errors (401/404/plan-not-supported, etc.) are deterministic and are not retried, avoiding repeated requests to real upstreams.
   let netFail: { error: Error; aborted: boolean } | null = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const r = await runOnce();
@@ -168,12 +168,12 @@ export async function probeEndpoint(ep: ProviderEndpoint, key: string, model: st
 }
 
 /**
- * 探针用哪个模型名。
+ * Which model name the probe uses.
  *
- * 必须用**真实模型名**：拿 `probe` 这种假名字去探，网关侧看着是 401/403，
- * 实际是上游在说「这个模型不归你的套餐管」（千帆 token_plan_person_model_not_supported）。
- * 用真模型 + 空 messages，上游会在校验参数时返回 400「messages cannot be empty」，
- * 既不产生计费，又同时证明了「地址对、Key 对、模型可用」。
+ * It must be a **real model name**: probing with a fake name like `probe` appears as 401/403 on the gateway side,
+ * when in fact the upstream is saying "this model is not covered by your plan" (Qianfan token_plan_person_model_not_supported).
+ * With a real model plus empty messages, the upstream returns 400 "messages cannot be empty" during parameter validation,
+ * producing no billing while simultaneously proving "correct address, valid Key, usable model".
  */
 export function probeModelFor(p: ModelProvider): string {
   const fromAlias = p.aliases.find((a) => a.realModel)?.realModel;
@@ -184,10 +184,10 @@ export function probeModelFor(p: ModelProvider): string {
 }
 
 /**
- * 只探某个协议的那条端点（配置 CLI 时用，不需要全端点扫描）。
+ * Probe only the endpoint for a given protocol (used when configuring a CLI, where a full endpoint scan is unnecessary).
  *
- * model 可由调用方指定：容器/提供商选了具体模型时，必须探那个模型本身——
- * 用别名首项去探会出现「探测通过、实际用的模型不在套餐内」的错位。
+ * model may be supplied by the caller: when a container/provider has selected a specific model, that model itself must be probed -
+ * probing with the first alias can lead to a mismatch where the probe passes but the actually used model is not in the plan.
  */
 export async function probeProtocol(
   p: ModelProvider,

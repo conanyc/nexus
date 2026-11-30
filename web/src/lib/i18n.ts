@@ -1,7 +1,7 @@
 /**
- * 界面语言字典。语言偏好存服务端设置，运行时通过 <html lang> 与 localStorage 同步。
- * t() 用于有稳定 key 的导航/标题；tr() 按中文原文查表，覆盖页面正文、按钮与弹窗；
- * trt 是模板字面量版本，只翻译静态片段，保留插值。
+ * UI language dictionary. Language preference is stored in server settings and synced at runtime via <html lang> and localStorage.
+ * t() is for navigation/titles with stable keys; tr() looks up by original Chinese text, covering page body, buttons and dialogs;
+ * trt is the template-literal version: only static fragments are translated, interpolations are preserved.
  */
 import { useSyncExternalStore } from 'react';
 import { ZH_TO_EN } from './i18n-dict.ts';
@@ -9,7 +9,7 @@ import { ZH_TO_EN } from './i18n-dict.ts';
 export type Lang = 'zh' | 'en';
 
 const DICT: Record<string, { zh: string; en: string }> = {
-  // 导航
+  // Navigation
   'nav.overview': { zh: '概览', en: 'Overview' },
   'nav.nodes': { zh: '节点', en: 'Nodes' },
   'nav.providers': { zh: '提供商', en: 'Providers' },
@@ -17,7 +17,7 @@ const DICT: Record<string, { zh: string; en: string }> = {
   'nav.usage': { zh: '用量', en: 'Usage' },
   'nav.settings': { zh: '设置', en: 'Settings' },
   'brand.tagline': { zh: 'AI CLI 节点中枢', en: 'AI CLI Node Hub' },
-  // 通用操作与状态
+  // Common actions and statuses
   'common.save': { zh: '保存修改', en: 'Save changes' },
   'common.saved': { zh: '已保存', en: 'Saved' },
   'common.saving': { zh: '保存中…', en: 'Saving…' },
@@ -27,7 +27,7 @@ const DICT: Record<string, { zh: string; en: string }> = {
   'common.stopped': { zh: '未启动', en: 'Stopped' },
   'common.loading': { zh: '加载中…', en: 'Loading…' },
   'common.retry': { zh: '重试', en: 'Retry' },
-  // 页面标题
+  // Page titles
   'page.overview': { zh: '概览', en: 'Overview' },
   'page.nodes': { zh: '节点', en: 'Nodes' },
   'page.providers': { zh: '提供商与模型', en: 'Providers & Models' },
@@ -48,7 +48,7 @@ export function setLang(lang: Lang): void {
   try {
     localStorage.setItem('anm.lang', current);
   } catch {
-    /* 忽略 */
+    /* ignore */
   }
   document.documentElement.lang = current === 'en' ? 'en' : 'zh-CN';
   listeners.forEach((fn) => fn());
@@ -59,7 +59,7 @@ export function initLang(): void {
   try {
     saved = localStorage.getItem('anm.lang');
   } catch {
-    /* 忽略 */
+    /* ignore */
   }
   setLang(saved === 'en' ? 'en' : 'zh');
 }
@@ -69,21 +69,21 @@ export function t(key: string): string {
   return row ? row[current] : key;
 }
 
-/** 订阅语言变化，返回取消订阅函数（配合 useSyncExternalStore 或手动 forceUpdate） */
+/** Subscribe to language changes; returns an unsubscribe function (for useSyncExternalStore or manual forceUpdate) */
 export function subscribeLang(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
 
-/** React 订阅：语言变化触发组件重渲染 */
+/** React subscription: language changes trigger component re-renders */
 export function useLang(): Lang {
   return useSyncExternalStore(subscribeLang, currentLang, currentLang);
 }
 
-const ZH_KEYS = Object.keys(ZH_TO_EN); // 词典已按 key 长度降序排列
+const ZH_KEYS = Object.keys(ZH_TO_EN); // The dictionary is already sorted by key length descending
 const trCache = new Map<string, string>();
 
-/** 把中文文案译成当前语言；中文模式原样返回。先整句命中，再按短语兜底。 */
+/** Translate Chinese text into the current language; in Chinese mode return it unchanged. Match whole sentences first, then fall back to phrases. */
 export function tr(text: string): string {
   if (current !== 'en' || !text) return text;
   const cached = trCache.get(text);
@@ -104,7 +104,7 @@ export function tr(text: string): string {
   return out;
 }
 
-/** 带插值的文案：只翻译静态片段，数值/变量原样保留 */
+/** Text with interpolations: only static fragments are translated; numbers/variables are preserved as-is */
 export function trt(strings: TemplateStringsArray, ...values: unknown[]): string {
   let out = '';
   for (let i = 0; i < strings.length; i++) {

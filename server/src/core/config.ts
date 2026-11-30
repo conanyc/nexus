@@ -1,5 +1,5 @@
 /**
- * 运行期配置与数据目录。
+ * Runtime configuration and data directories.
  * Windows: %APPDATA%\ai-node-manager
  * Linux/macOS: ~/.local/share/ai-node-manager
  */

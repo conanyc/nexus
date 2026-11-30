@@ -1,11 +1,11 @@
 /**
- * 模型与网关配置中心（设计文档 4.4）
- * 真实 Key 加密落库，读取时解密后仅用于网关转发，绝不返回前端明文。
+ * Model and gateway configuration center (design doc 4.4)
+ * Real Keys are stored encrypted; on read they are decrypted and used only for gateway forwarding, never returned to the frontend in plaintext.
  *
- * 端点模型：一个 provider 记录 = 一把 Key + 一组端点。
- * 同一厂商的双协议端点共用一把 Key，所以并列在 endpoints 里；
- * 计费方案不同（按量 / Token Plan / Coding Plan / 会员）Key 也不同，
- * 那就拆成两条 provider 记录，各自持有自己的 endpoints。
+ * Endpoint model: one provider record = one Key + a set of endpoints.
+ * A vendor's dual-protocol endpoints share one Key, so they are listed side by side in endpoints;
+ * different billing plans (pay-as-you-go / Token Plan / Coding Plan / membership) also use different Keys,
+ * so they are split into two provider records, each holding its own endpoints.
  */
 import { db, nowIso } from '../db.ts';
 import { decrypt, encrypt } from '../core/crypto.ts';
@@ -16,8 +16,8 @@ import type { EndpointProtocol, ProviderPreset } from './presets.ts';
 import type { ModelAlias, ModelProvider, ProviderEndpoint } from '../domain/types.ts';
 
 /**
- * 内置端点的刷新版本。改动 presets.ts 里的端点地址或 pathStyle 后把它 +1，
- * 老库会在下次启动时按新预设刷新一次 endpoints 列。
+ * Refresh version for built-in endpoints. After changing endpoint addresses or pathStyle in presets.ts, increment it by 1,
+ * and old databases will refresh the endpoints column once on next startup according to the new presets.
  */
 const ENDPOINTS_REV = 2;
 
@@ -60,8 +60,8 @@ const aliasToDomain = (r: AliasRow): ModelAlias => ({
 const trimSlash = (u: string) => u.trim().replace(/\/+$/, '');
 
 /**
- * 端点解析：优先读 endpoints 列；读不到就用预设补；再不行按主协议推导一条。
- * 老库升级后第一次读就会走「用预设补」这条路，用户不需要手动改任何东西。
+ * Endpoint resolution: first read the endpoints column; if unavailable, fall back to presets; if still unavailable, derive one from the primary protocol.
+ * On first read after upgrading an old database, the "fall back to presets" path is used; users need not change anything manually.
  */
 function deriveEndpoints(r: ProviderRow): ProviderEndpoint[] {
   if (r.endpoints) {
@@ -71,7 +71,7 @@ function deriveEndpoints(r: ProviderRow): ProviderEndpoint[] {
         return parsed;
       }
     } catch {
-      // 坏数据落到下面推导，不让一条脏记录卡住整个列表
+      // Bad data falls through to the derivation below, so one dirty record does not block the entire list
     }
   }
   const preset = findPreset(r.preset_key);
@@ -107,12 +107,12 @@ export interface ProviderInput {
   baseUrl: string;
   apiKey?: string;
   simulated?: boolean;
-  /** 内置预设标识：填了就忽略 name/kind/baseUrl/endpoints，直接用预设里的值 */
+  /** Built-in preset identifier: when set, name/kind/baseUrl/endpoints are ignored and the preset's values are used directly */
   presetKey?: string | null;
-  /** 自定义提供商可以自己给端点；不填则按 kind + baseUrl 生成一条 */
+  /** Custom providers may supply their own endpoints; if omitted, one is generated from kind + baseUrl */
   endpoints?: ProviderEndpoint[];
   keyScope?: 'general' | 'plan';
-  /** 默认真实模型名；内置预设未指定时取预设的第一个模型 */
+  /** Default real model name; when not specified by the built-in preset, the preset's first model is used */
   defaultModel?: string | null;
 }
 
@@ -132,7 +132,7 @@ export const providersStore = {
     return toDomain(row, aliases);
   },
 
-  /** 仅网关内部调用：取解密后的真实 Key */
+  /** For internal gateway use only: retrieve the decrypted real Key */
   realKey(id: string): string | null {
     const row = db.prepare('SELECT api_key_enc FROM providers WHERE id = ?').get(id) as
       | { api_key_enc: string | null }
@@ -191,12 +191,12 @@ export const providersStore = {
       vals.push(patch.name.trim());
     }
     if (patch.endpoints !== undefined && patch.endpoints.length) {
-      // 端点整体替换：主地址跟着第一条走，保持 base_url 与 endpoints 一致
+      // Replace all endpoints: the primary address follows the first one, keeping base_url consistent with endpoints
       const eps = patch.endpoints.map((e) => ({ ...e, baseUrl: trimSlash(e.baseUrl) }));
       sets.push('endpoints = ?', 'base_url = ?');
       vals.push(JSON.stringify(eps), trimSlash(eps[0].baseUrl));
     } else if (patch.baseUrl !== undefined) {
-      // 只改地址：把唯一端点的地址同步过去，多条端点的场景请整体提交 endpoints
+      // Address-only change: sync the address to the single endpoint; for multiple endpoints, submit endpoints as a whole
       const eps = cur.endpoints.map((e, i) => (i === 0 ? { ...e, baseUrl: trimSlash(patch.baseUrl!) } : e));
       sets.push('base_url = ?', 'endpoints = ?');
       vals.push(trimSlash(patch.baseUrl), JSON.stringify(eps));
@@ -209,7 +209,7 @@ export const providersStore = {
       sets.push('key_scope = ?');
       vals.push(patch.keyScope);
     }
-    // 显式传空串/null = 清除默认模型，回退到别名推断
+    // Explicit empty string/null = clear the default model and fall back to alias inference
     if (patch.defaultModel !== undefined) {
       sets.push('default_model = ?');
       vals.push(patch.defaultModel?.trim() || null);
@@ -218,7 +218,7 @@ export const providersStore = {
       sets.push('api_key_enc = ?', 'simulated = 0');
       vals.push(encrypt(patch.apiKey.trim()));
     }
-    // 显式传空字符串 = 清掉已存的 Key，退回模拟上游
+    // Explicit empty string = clear the stored Key and fall back to mock upstream
     if (patch.apiKey === '') {
       sets.push('api_key_enc = NULL', 'simulated = 1');
     }
@@ -279,7 +279,7 @@ export const providersStore = {
     db.prepare('DELETE FROM model_aliases WHERE provider_id = ? AND alias = ?').run(providerId, alias);
   },
 
-  /** 全局别名索引：alias → { provider, realModel, pricing } */
+  /** Global alias index: alias → { provider, realModel, pricing } */
   resolveAlias(model: string): { provider: ModelProvider; alias: ModelAlias } | null {
     const row = db.prepare('SELECT * FROM model_aliases WHERE alias = ?').get(model) as AliasRow | undefined;
     if (!row) return null;
@@ -288,19 +288,19 @@ export const providersStore = {
     return { provider, alias: aliasToDomain(row) };
   },
 
-  /** 该提供商是否具备某种上游能力（anthropic / openai / responses） */
+  /** Whether the provider has a certain upstream capability (anthropic / openai / responses) */
   supports(provider: ModelProvider, protocol: EndpointProtocol): boolean {
     return provider.endpoints.some((e) => e.protocol === protocol);
   },
 
-  /** 取该协议对应的端点；没有就返回 null，由网关给出明确错误而不是静默 404 */
+  /** Get the endpoint for the protocol; return null if none, so the gateway gives a clear error instead of a silent 404 */
   endpointFor(provider: ModelProvider, protocol: EndpointProtocol): ProviderEndpoint | null {
     return provider.endpoints.find((e) => e.protocol === protocol) ?? null;
   },
 
   /**
-   * 按上游能力挑选可用上游：只挑真正具备该协议的提供商，
-   * 避免「有 Key 优先」把 Codex 的 responses 请求发给只会 chat/completions 的厂商。
+   * Select an available upstream by capability: only pick providers that actually support the protocol,
+   * avoiding a "has-Key-first" policy that would send Codex responses requests to vendors that only handle chat/completions.
    */
   pick(protocol: EndpointProtocol, preferProviderId?: string): ModelProvider | null {
     const all = this.list().filter((p) => p.enabled && this.supports(p, protocol));
@@ -311,7 +311,7 @@ export const providersStore = {
     return all.find((p) => p.hasKey && !p.simulated) ?? all.find((p) => p.simulated) ?? all[0] ?? null;
   },
 
-  /** 首次启动播种内置提供商（全部为模拟上游，配置真实 Key 后自动切换） */
+  /** Seed built-in providers on first startup (all mock upstreams, auto-switch once a real Key is configured) */
   seed(): void {
     const count = (db.prepare('SELECT COUNT(*) AS c FROM providers').get() as { c: number }).c;
     if (count > 0) return;
@@ -335,9 +335,9 @@ export const providersStore = {
   },
 
   /**
-   * 老库升级用：
-   * 1) 给已有提供商按 Base URL 补上 preset_key 与 endpoints（界面据此给出模型下拉和多端点）；
-   * 2) 把用户还从未见过的内置供应商补进来（只补一次，之后删掉不会再长回来）。
+   * For upgrading old databases:
+   * 1) Add preset_key and endpoints to existing providers by Base URL (the UI uses these for the model dropdown and multi-endpoint support);
+   * 2) Add built-in providers the user has never seen (only once; after deletion they will not reappear).
    */
   ensurePresets(): void {
     const rows = db.prepare('SELECT id, base_url, preset_key, endpoints, kind FROM providers').all() as {
@@ -351,7 +351,7 @@ export const providersStore = {
       if (!r.preset_key) {
         const hit = presetByBaseUrl(r.base_url);
         if (hit) {
-          // 老记录没有 endpoints 列的值，顺手把预设的端点写进去
+          // Old records have no endpoints column value, so write the preset's endpoints in as well
           db.prepare('UPDATE providers SET preset_key = ?, endpoints = ?, key_scope = ? WHERE id = ?').run(
             hit.key,
             JSON.stringify(hit.endpoints),
@@ -361,7 +361,7 @@ export const providersStore = {
         }
         continue;
       }
-      // 有 preset_key 但 endpoints 为空的老记录：按预设回填
+      // Old records with a preset_key but empty endpoints: backfill from the preset
       if (!r.endpoints) {
         const preset = findPreset(r.preset_key);
         if (preset) {
@@ -376,7 +376,7 @@ export const providersStore = {
 
     const done = new Set(loadSettings().seededPresets ?? []);
     for (const preset of PRESETS) {
-      // 只自动补这两家；其余保持用户自己的增删结果
+      // Only auto-add these two; leave the rest as the user's own additions/deletions
       if (preset.key !== 'deepseek' && preset.key !== 'qianfan' && preset.key !== 'kimi-code') continue;
       if (done.has(preset.key)) continue;
       done.add(preset.key);
@@ -389,8 +389,8 @@ export const providersStore = {
       logActivity('info', 'config', `已加入内置供应商 ${preset.name}（端点、模型和地址已内置，填 Key 即可用）`);
     }
 
-    // DeepSeek 把模型名改成了 deepseek-flash / deepseek-v4-pro，老版本种子数据指向的
-    // deepseek-chat / deepseek-reasoner 已经调不通了，一次性改过来（含人民币计价）。
+    // DeepSeek renamed its models to deepseek-flash / deepseek-v4-pro; the old seed data pointed to
+    // deepseek-chat / deepseek-reasoner, which no longer work — update them once (including CNY pricing).
     if (!done.has('deepseek-model-rename')) {
       done.add('deepseek-model-rename');
       const p = (db.prepare("SELECT id FROM providers WHERE preset_key = 'deepseek'").get() as { id: string } | undefined)
@@ -420,7 +420,7 @@ export const providersStore = {
       }
     }
 
-    // Kimi 开放平台的老种子指向 kimi-k2 / kimi-k2-turbo，官方已经推到 K2.6 → K3.1
+    // Old seed data for Kimi Open Platform pointed to kimi-k2 / kimi-k2-turbo; the official versions have advanced to K2.6 → K3.1
     if (!done.has('moonshot-model-refresh')) {
       done.add('moonshot-model-refresh');
       const p = (db.prepare("SELECT id FROM providers WHERE preset_key = 'moonshot'").get() as { id: string } | undefined)
@@ -436,7 +436,7 @@ export const providersStore = {
             providerId: p,
             alias: 'kimi',
             realModel: fresh.id,
-            // 新模型没公开刊例价就沿用原来的价格，别把用户填的数抹成 0
+            // If the new model has no published list price, keep the original price; do not zero out the user's value
             inputPrice: fresh.input !== undefined ? fresh.input : (before?.input_price ?? 0),
             outputPrice: fresh.output !== undefined ? fresh.output : (before?.output_price ?? 0),
             currency: preset.currency,
@@ -451,8 +451,8 @@ export const providersStore = {
       }
     }
 
-    // 智谱：glm-4.6-air 已下线，别名重指到 glm-4.5-air；
-    // 另外这批别名当初按美元记的价，人民币厂商的价格口径要改成 CNY（数值不动，只改单位）
+    // Zhipu: glm-4.6-air has been retired; point its alias to glm-4.5-air instead;
+    // also, these aliases were originally priced in USD; switch the currency to CNY for this CNY-based vendor (values unchanged, only the unit changes)
     if (!done.has('zhipu-model-refresh')) {
       done.add('zhipu-model-refresh');
       const p = (db.prepare("SELECT id FROM providers WHERE preset_key = 'zhipu'").get() as { id: string } | undefined)
@@ -468,7 +468,7 @@ export const providersStore = {
           const realModel = m ? m.id : nextId;
           const changed = realModel !== r.real_model || r.currency !== 'CNY';
           if (!changed) continue;
-          // 只在预设里确实有官方价时才覆盖，否则保留用户自己填的价
+          // Only override when the preset actually has an official price; otherwise keep the user's own value
           this.upsertAlias({
             providerId: p,
             alias: r.alias,
@@ -482,9 +482,9 @@ export const providersStore = {
       }
     }
 
-    // 端点定义以内置预设为准（界面不提供端点编辑，用户改的是 Key 和开关）。
-    // 预设里的地址形状变化时，老库的 endpoints JSON 会停在旧值 —— 比如千帆套餐地址
-    // 实测确认「OpenAI 兼容不带 v1」，旧值会把请求打到 /personal/v1/... 拿 404。
+    // Endpoint definitions follow the built-in presets (the UI offers no endpoint editing; users change the Key and switches).
+    // When the address shape in a preset changes, old databases keep stale endpoints JSON — for example, the Qianfan plan address
+    // was confirmed to have no /v1 for OpenAI compatibility, while the old value would send requests to /personal/v1/... and get a 404.
     if (Number(loadSettings().endpointsRev ?? 0) < ENDPOINTS_REV) {
       const rows = db.prepare('SELECT id, preset_key FROM providers WHERE preset_key IS NOT NULL').all() as {
         id: string;
@@ -509,7 +509,7 @@ export const providersStore = {
   },
 };
 
-/** 给内置供应商预置几个别名，容器里的 CLI 不用先建别名就能跑 */
+/** Preseed a few aliases for built-in providers so CLIs in containers work without creating aliases first */
 function seedAliases(provider: ModelProvider, preset: ProviderPreset): void {
   const seeds: Record<string, [string, string][]> = {
     anthropic: [['fast', 'claude-haiku-4-5'], ['strong', 'claude-sonnet-4-5']],
