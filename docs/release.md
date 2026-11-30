@@ -76,6 +76,8 @@ npm run release -- --skip-publish
 - **tag 已存在**：改 `package.json` 版本号，或 `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`。
 - **Nexus.exe 正在运行**：退出应用后重试（exe 被占用会导致打包失败）。
 - **GH_TOKEN 缺失或权限不足**：检查环境变量与 PAT 的 `Contents` 权限。
+  - 报 `403 Resource not accessible by personal access token` 说明 token 对仓库没有 `Contents` 权限：细粒度 token 需在 `Settings → Repository permissions → Contents` 设为 `Read and write`（仅 `Read` 也不行，创建 Release 需要写）。
+  - 脚本会在打包前先校验 token（`GET /repos/:owner/:repo`），权限不足会立即退出，不会白等一次完整打包。
 - **push 成功但 Release 上传失败**：tag 已推到远端，可到 GitHub 页面手动补建 Release，或修复后重跑（需先删远端 tag）。
 - **打包产物为空**：检查 `node scripts/build.mjs` 是否成功，以及 `electron-builder.yml` 的 target 配置。
 

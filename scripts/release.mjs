@@ -45,6 +45,16 @@ function step(msg) {
   console.log(`\n[release] ${msg}`);
 }
 
+/** GitHub API 请求头（凭证只从 GH_TOKEN 读取） */
+function ghHeaders() {
+  return {
+    Authorization: `Bearer ${process.env.GH_TOKEN}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'nexus-release-script',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+}
+
 /** 只读 git 命令 */
 function git(args) {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
@@ -114,6 +124,23 @@ async function main() {
     fail('缺少 GH_TOKEN 环境变量。设置方法见 docs/release.md。');
   }
 
+  // 凭证预检：token 权限不足时立刻失败，避免白等一次完整打包
+  if (!DRY && !SKIP_PUBLISH) {
+    step('校验 GH_TOKEN 权限');
+    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers: ghHeaders() });
+    if (!res.ok) {
+      const detail = await res.text();
+      fail(
+        `GH_TOKEN 无法访问 ${owner}/${repo}（HTTP ${res.status}）：${detail.slice(0, 300)}\n` +
+          '请确认 token 未过期，且对该仓库有 Contents 读写权限（细粒度 token：Settings → Repository permissions → Contents → Read and write）。'
+      );
+    }
+    const info = await res.json();
+    if (info.permissions && info.permissions.push !== true) {
+      fail('GH_TOKEN 对该仓库没有写权限，无法创建 Release。请为 token 添加 Contents: Read and write 权限后重试。');
+    }
+  }
+
   // ---------- 打包 ----------
   step(`打包 exe（临时目录 ${path.relative(ROOT, TMP_OUT)}，避免文件锁）`);
   if (!DRY) {
@@ -125,7 +152,16 @@ async function main() {
   }
   run('node', ['scripts/make-icon.mjs']);
   run('node', ['scripts/build.mjs']);
-  run('node', ['node_modules/electron-builder/cli.js', '--config', 'electron-builder.yml', `-c.directories.output=${TMP_OUT}`]);
+  // --publish never：npm run release 会让 electron-builder 触发隐式发布，
+  // 这里由脚本自己创建 Release，必须关掉，否则打包结束后会先去调 GitHub API 而失败
+  run('node', [
+    'node_modules/electron-builder/cli.js',
+    '--config',
+    'electron-builder.yml',
+    '--publish',
+    'never',
+    `-c.directories.output=${TMP_OUT}`,
+  ]);
 
   const exeNames = DRY
     ? [`Nexus-Setup-${version}.exe`, `Nexus-Portable-${version}.exe`]
@@ -170,12 +206,7 @@ async function main() {
 
     step(`创建 GitHub Release ${tag} 并上传 ${exeNames.length} 个 exe`);
     if (!DRY) {
-      const headers = {
-        Authorization: `Bearer ${process.env.GH_TOKEN}`,
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'nexus-release-script',
-        'X-GitHub-Api-Version': '2022-11-28',
-      };
+      const headers = ghHeaders();
       const createRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },

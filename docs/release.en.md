@@ -76,6 +76,8 @@ npm run release -- --skip-publish
 - **Tag already exists**: bump `package.json`, or run `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`.
 - **Nexus.exe is running**: exit the app and retry (a locked exe breaks packaging).
 - **GH_TOKEN missing or insufficient**: check the environment variable and the PAT's `Contents` permission.
+  - `403 Resource not accessible by personal access token` means the token has no `Contents` access to the repo: for a fine-grained PAT set `Settings → Repository permissions → Contents` to `Read and write` (`Read` alone is not enough — creating a Release needs write).
+  - The script validates the token before packaging (`GET /repos/:owner/:repo`) and exits immediately if the permission is missing, so you don't waste a full build.
 - **Push succeeded but upload failed**: the tag is already on the remote; create the Release manually on GitHub, or delete the remote tag and rerun.
 - **No build artifacts**: check `node scripts/build.mjs` and the targets in `electron-builder.yml`.
 
