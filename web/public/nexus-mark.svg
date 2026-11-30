@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Nexus">
+  <defs>
+    <linearGradient id="nx-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f8df7" />
+      <stop offset="1" stop-color="#1d4ed8" />
+    </linearGradient>
+    <linearGradient id="nx-n" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" />
+      <stop offset="1" stop-color="#e8f0ff" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#nx-bg)" />
+  <path
+    d="M20 46V18L44 46V18"
+    fill="none"
+    stroke="url(#nx-n)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="20" cy="18" r="2.6" fill="#bfdbfe" />
+  <circle cx="44" cy="46" r="2.6" fill="#bfdbfe" />
+</svg>

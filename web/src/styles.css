@@ -1,0 +1,243 @@
+@import 'tailwindcss';
+
+/*
+ * 设计令牌：组件只引用语义名（canvas / surface / ink / line / accent …），
+ * 主题切换只改这些变量，不需要动任何页面代码。
+ * 三套模式：浅色（默认）、深色、跟随系统（data-theme=system）。
+ */
+@theme {
+  --color-canvas: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-surface-2: #f1f3f6;
+  --color-surface-3: #e5e9ef;
+  --color-line: #e2e6ec;
+  --color-line-strong: #c9d0d9;
+  --color-ink: #171a1f;
+  --color-ink-dim: #4b5563;
+  --color-ink-faint: #747d8a;
+  --color-accent: #2563eb;
+  --color-accent-hover: #1d4ed8;
+  --color-accent-ink: #ffffff;
+  --color-ok: #0f7a4f;
+  --color-warn: #986000;
+  --color-err: #c03534;
+
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, 'JetBrains Mono', Consolas, 'Courier New', monospace;
+
+  /* 字号层级：新代码用语义名，避免 10/10.5/11/12 的零散硬编码 */
+  --text-2xs: 10.5px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+}
+
+/* ---- 深色主题（显式选择） ---- */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-canvas: #0f1115;
+  --color-surface: #171a20;
+  --color-surface-2: #1e2229;
+  --color-surface-3: #272c34;
+  --color-line: #2b3039;
+  --color-line-strong: #3b424d;
+  --color-ink: #e8eaed;
+  --color-ink-dim: #b0b6bf;
+  --color-ink-faint: #828b97;
+  --color-accent: #5b95f5;
+  --color-accent-hover: #78aaff;
+  --color-accent-ink: #0f1115;
+  --color-ok: #3fb950;
+  --color-warn: #d2a033;
+  --color-err: #f0605e;
+}
+
+/* ---- 跟随系统：系统为深色时用同一套深色令牌 ---- */
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] {
+    color-scheme: dark;
+    --color-canvas: #0f1115;
+    --color-surface: #171a20;
+    --color-surface-2: #1e2229;
+    --color-surface-3: #272c34;
+    --color-line: #2b3039;
+    --color-line-strong: #3b424d;
+    --color-ink: #e8eaed;
+    --color-ink-dim: #b0b6bf;
+    --color-ink-faint: #828b97;
+    --color-accent: #5b95f5;
+    --color-accent-hover: #78aaff;
+    --color-accent-ink: #0f1115;
+    --color-ok: #3fb950;
+    --color-warn: #d2a033;
+    --color-err: #f0605e;
+  }
+}
+
+/*
+ * 主题切换过渡：只在切换的 240ms 内挂 .theme-transition，
+ * 让背景、边框、文字、图标统一用同一条 220ms 曲线变化，
+ * 避免各组件自带 duration 不同造成的“分批变色”。
+ * 选择器必须同时覆盖滚动条伪元素（::-webkit-scrollbar 系）与 ::selection，
+ * 否则它们不在 * 通配范围内，切换时会瞬间跳变、和内容脱节。
+ * 平时不挂，按钮 hover 等仍走各自的 150ms。
+ */
+:root.theme-transition,
+:root.theme-transition *,
+:root.theme-transition *::before,
+:root.theme-transition *::after,
+:root.theme-transition *::selection,
+:root.theme-transition ::-webkit-scrollbar,
+:root.theme-transition ::-webkit-scrollbar-track,
+:root.theme-transition ::-webkit-scrollbar-thumb,
+:root.theme-transition ::-webkit-scrollbar-corner {
+  transition-property: background-color, border-color, color, fill, stroke, box-shadow, text-decoration-color, outline-color !important;
+  transition-duration: 220ms !important;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition-delay: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root.theme-transition,
+  :root.theme-transition *,
+  :root.theme-transition *::before,
+  :root.theme-transition *::after,
+  :root.theme-transition *::selection,
+  :root.theme-transition ::-webkit-scrollbar,
+  :root.theme-transition ::-webkit-scrollbar-track,
+  :root.theme-transition ::-webkit-scrollbar-thumb,
+  :root.theme-transition ::-webkit-scrollbar-corner {
+    transition-duration: 0ms !important;
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-accent) 22%, transparent);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-line-strong);
+    border-radius: 9999px;
+    border: 2px solid var(--color-canvas);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklab, var(--color-line-strong) 70%, var(--color-ink-faint));
+  }
+
+  dialog::backdrop {
+    background: rgb(12 16 22 / 0.44);
+  }
+}
+
+@layer utilities {
+  /* 数据表格统一用等宽数字，避免列跳动 */
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum';
+  }
+
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--color-surface-2) 0%,
+      var(--color-surface-3) 50%,
+      var(--color-surface-2) 100%
+    );
+    background-size: 200% 100%;
+    animation: skeleton 1.4s ease-in-out infinite;
+  }
+
+  /* 页面切换：只动 transform / opacity，180ms ease-out */
+  .page-enter {
+    animation: page-in 180ms ease-out;
+  }
+
+  /* 折叠内容展开：只动 transform / opacity */
+  .expand-in {
+    animation: expand-in 180ms ease-out;
+  }
+}
+
+@keyframes skeleton {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes expand-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 展开/收起等交互的通用微动效：只动 transform */
+@keyframes chevron-in {
+  from {
+    opacity: 0;
+    transform: rotate(-90deg);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  .page-enter,
+  .expand-in,
+  .animate-chevron-in {
+    animation: none !important;
+  }
+}

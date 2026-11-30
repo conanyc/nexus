@@ -1,0 +1,572 @@
+import { tr, trt } from '../lib/i18n.ts';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  CircleDashed,
+  Download,
+  Loader2,
+  RefreshCw,
+  Settings2,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import { PageHeader } from '../components/PageHeader.tsx';
+import { Badge, Button, CodeBlock, CopyButton, KV, Panel, PanelHead, Select, Skeleton } from '../components/ui.tsx';
+import { ConfirmDialog } from '../components/Dialog.tsx';
+import { useToast } from '../components/Toast.tsx';
+import { api } from '../lib/api.ts';
+import { CLI_LABEL, CLI_STATUS_META, containerStatusMeta, fmtDateTime, relTime } from '../lib/format.ts';
+
+const JOB_STATUS_LABEL: Record<string, string> = { running: tr("进行中"), success: tr("已完成"), error: tr("失败") };
+import type { PageProps } from '../lib/page.ts';
+import type { AnmContainer, Job, ProbeEntry, ProbeResponse } from '../lib/types.ts';
+import { cn } from '../lib/cn.ts';
+
+interface ModelOption {
+  providerId: string;
+  providerName: string;
+  model: string;
+  label: string;
+  isDefault: boolean;
+  hasKey: boolean;
+  simulated: boolean;
+}
+
+interface DetailPayload {
+  container: AnmContainer;
+  inspect: {
+    name: string;
+    image: string;
+    created: string;
+    state: { Status: string; StartedAt: string };
+    env: string[];
+    mounts: string[];
+    networkMode: string;
+    cmd: string[] | null;
+  } | null;
+  gatewayBase: string;
+}
+
+const TOOLS = [
+  { id: 'claude', protocol: 'anthropic', endpoint: '/anthropic', configType: 'env', requiresRuntime: 'node', configHint: '~/.claude/settings.json' },
+  { id: 'codex', protocol: 'codex', endpoint: '/codex/v1', configType: 'file', requiresRuntime: 'node', configHint: '~/.codex/config.toml' },
+  // Kimi Code CLI 是单二进制分发，不需要 Node/Python；配置写 TOML，不读环境变量
+  { id: 'kimi', protocol: 'openai', endpoint: '/openai/v1', configType: 'file', requiresRuntime: 'none', configHint: '~/.kimi-code/config.toml' },
+] as const;
+
+function StepIcon({ status }: { status: string }) {
+  if (status === 'success') return <CheckCircle2 className="size-3.5 text-ok" />;
+  if (status === 'error') return <XCircle className="size-3.5 text-err" />;
+  if (status === 'running') return <Loader2 className="size-3.5 animate-spin text-accent" />;
+  return <CircleDashed className="size-3.5 text-ink-faint" />;
+}
+
+export function ContainerDetailPage({ overview, refresh, live, navigate, containerId }: PageProps & { containerId: string }) {
+  const toast = useToast();
+  const [detail, setDetail] = useState<DetailPayload | null>(null);
+  const [probe, setProbe] = useState<ProbeResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [confirmUninstall, setConfirmUninstall] = useState<string | null>(null);
+  const [check, setCheck] = useState<{ ok: boolean; via: string; detail: string } | null>(null);
+  /** 三个协议各自的可用模型，按 CLI 下拉用 */
+  const [models, setModels] = useState<Record<string, ModelOption[]>>({});
+  const [savingModel, setSavingModel] = useState<string | null>(null);
+  /** CLI 卡片展开状态：默认全部折叠，点右上角图标切换 */
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api.get<DetailPayload>(`/api/containers/${containerId}`);
+      setDetail(data);
+    } catch (e) {
+      toast.push((e as Error).message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [containerId, toast]);
+
+  const runProbe = useCallback(async () => {
+    setBusy('probe');
+    try {
+      const res = await api.get<ProbeResponse>(`/api/containers/${containerId}/cli`);
+      setProbe(res);
+      await refresh();
+    } catch (e) {
+      toast.push((e as Error).message, 'error');
+    } finally {
+      setBusy(null);
+    }
+  }, [containerId, refresh, toast]);
+
+  useEffect(() => {
+    void load();
+    void runProbe();
+    // 模型清单只随提供商配置变化，详情打开时拉一次即可
+    void Promise.all(
+      ['anthropic', 'codex', 'openai'].map(async (p) => {
+        try {
+          return [p, await api.get<ModelOption[]>(`/api/models?protocol=${p}`)] as const;
+        } catch {
+          return [p, []] as const;
+        }
+      }),
+    ).then((entries) => setModels(Object.fromEntries(entries)));
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [containerId]);
+
+  // 任务进度轮询
+  useEffect(() => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    if (!job || job.status !== 'running') return;
+    pollRef.current = setInterval(async () => {
+      try {
+        const next = await api.get<Job>(`/api/jobs/${job.id}`);
+        setJob(next);
+        if (next.status !== 'running') {
+          await refresh();
+          await runProbe();
+          if (next.status === 'success') toast.push(trt`${next.title} 完成`, 'success');
+          else toast.push(next.error ?? trt`${next.title} 失败`, 'error');
+        }
+      } catch {
+        /* 忽略单次轮询失败 */
+      }
+    }, 1200);
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+  }, [job, refresh, runProbe, toast]);
+
+  const container = detail?.container ?? overview?.containers.find((c) => c.id === containerId) ?? null;
+
+  const act = async (label: string, fn: () => Promise<unknown>) => {
+    setBusy(label);
+    try {
+      await fn();
+      await refresh();
+      await runProbe();
+    } catch (e) {
+      toast.push((e as Error).message, 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const install = async (toolId: string) => {
+    setBusy(`install:${toolId}`);
+    try {
+      const started = await api.post<Job>(`/api/containers/${containerId}/cli/${toolId}/install`);
+      setJob(started);
+      toast.push(trt`已开始安装 ${CLI_LABEL[toolId] ?? toolId}，进度见右侧任务`, 'info');
+    } catch (e) {
+      toast.push((e as Error).message, 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 保存该 CLI 的模型选择；空串 = 恢复用提供商默认模型 */
+  const saveModel = async (toolId: string, model: string) => {
+    setSavingModel(toolId);
+    try {
+      await api.patch(`/api/containers/${containerId}/models`, { [toolId]: model || null });
+      await load();
+      await refresh();
+      toast.push(model ? tr("模型已选择，点「接入网关」写入配置后生效") : tr("已恢复默认模型，点「重新配置」后生效"), 'success');
+    } catch (e) {
+      toast.push((e as Error).message, 'error');
+    } finally {
+      setSavingModel(null);
+    }
+  };
+
+  if (loading && !detail) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-9 w-56" />
+        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
+
+  if (!container) {
+    return (
+      <Panel className="p-8 text-center">
+        <p className="text-sm text-ink">{tr("容器不存在或已被移除")}</p>
+        <Button className="mt-4" onClick={() => navigate('/containers')}>{tr("\n          返回容器列表\n        ")}</Button>
+      </Panel>
+    );
+  }
+
+  const meta = CLI_STATUS_META[container.cliStatus] ?? CLI_STATUS_META.unknown;
+  const local = container.nodeKind === 'windows-local' || container.id === 'local-windows';
+  const base = detail?.gatewayBase ?? (local ? 'http://127.0.0.1:8899' : 'http://host.docker.internal:8899');
+  const key = container.virtualKey ?? tr("（尚未生成）");
+
+  const probeOf = (toolId: string): ProbeEntry | undefined => probe?.tools.find((t) => t.tool === toolId);
+
+  const curlSample = `curl -s ${base}/anthropic/v1/messages \\
+  -H "x-api-key: ${container.virtualKey ?? 'nm_xxxxxxxx'}" \\
+  -H "anthropic-version: 2023-06-01" \\
+  -H "content-type: application/json" \\
+  -d '{"model":"fast","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}'`;
+
+  return (
+    <>
+      <PageHeader
+        breadcrumb={
+          <button type="button" onClick={() => navigate('/containers')} className="inline-flex items-center gap-1 hover:text-ink">
+            <ArrowLeft className="size-3" />{tr("\n            节点\n          ")}</button>
+        }
+        title={container.name}
+        desc={tr(local ? "Windows 宿主机" : container.image)}
+        actions={
+          <>
+            <Badge tone={containerStatusMeta(container.status).tone}>{tr(containerStatusMeta(container.status).label)}</Badge>
+            <Badge tone={meta.tone}>{tr(meta.label)}</Badge>
+            <Button onClick={() => void runProbe()} disabled={busy === 'probe'}>
+              <RefreshCw className={cn('size-3.5', busy === 'probe' && 'animate-spin')} />{tr("\n              重新探测\n            ")}</Button>
+          </>
+        }
+      />
+
+      <div className="grid gap-4 xl:grid-cols-3">
+        <div className="space-y-4 xl:col-span-2">
+          <Panel>
+            <PanelHead
+              title={tr("AI CLI 生命周期")}
+              actions={
+                <span className="text-[11px] text-ink-faint">
+                  {container.lastProbeAt ? trt`探测于 ${relTime(container.lastProbeAt)}` : tr("尚未探测")}
+                </span>
+              }
+            />
+            <div className="divide-y divide-line">
+              {TOOLS.map((tool) => {
+                const p = probeOf(tool.id);
+                const installed = p?.result.installed ?? false;
+                const configured = p?.result.configMatchesGateway ?? false;
+                const runtimeOk =
+                  tool.requiresRuntime === 'none'
+                    ? true
+                    : tool.requiresRuntime === 'node'
+                      ? !!p?.result.runtimes.npm
+                      : !!(p?.result.runtimes.python3 && p?.result.runtimes.pip);
+                const isPrimary = container.cliTool === tool.id;
+
+                const open = !!expanded[tool.id];
+                const overrideModel = container.modelOverrides?.[tool.id as 'claude' | 'codex' | 'kimi'];
+
+                return (
+                  <div key={tool.id}>
+                    {/* 折叠态摘要：常驻显示 CLI 名与关键状态，右侧图标切换展开 */}
+                    <div className="flex items-center justify-between gap-3 px-5 py-3">
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left"
+                        onClick={() => setExpanded((s) => ({ ...s, [tool.id]: !open }))}
+                        aria-expanded={open}
+                        aria-label={trt`${open ? tr("收起") : tr("展开")} ${CLI_LABEL[tool.id]} 配置详情`}
+                      >
+                        <h3 className="text-[13px] font-medium text-ink">{CLI_LABEL[tool.id]}</h3>
+                        {isPrimary ? <Badge tone="info" dot={false}>{tr("主 CLI")}</Badge> : null}
+                        <Badge tone={installed ? 'ok' : 'muted'} dot={false}>
+                          {installed ? tr("已安装") : tr("未安装")}
+                        </Badge>
+                        <Badge tone={configured ? 'ok' : installed ? 'warn' : 'muted'} dot={false}>
+                          {configured ? tr("已接网关") : tr("未接网关")}
+                        </Badge>
+                        {installed && overrideModel ? (
+                          <span className="truncate font-mono text-[10.5px] text-ink-faint" title={overrideModel}>
+                            {overrideModel}
+                          </span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        className="flex size-7 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors duration-150 hover:bg-surface-2 hover:text-ink"
+                        onClick={() => setExpanded((s) => ({ ...s, [tool.id]: !open }))}
+                        aria-expanded={open}
+                        aria-label={trt`${open ? tr("收起") : tr("展开")} ${CLI_LABEL[tool.id]} 配置详情`}
+                      >
+                        {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+                      </button>
+                    </div>
+
+                    {/* 展开态：运行时 / 模型 / 操作 / 配置原文 */}
+                    {open ? (
+                      <div className="expand-in border-t border-line px-5 py-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <p className="font-mono text-[11px] text-ink-faint">
+                              {p?.result.binPath ?? tr("未找到可执行文件")} · 协议 {tool.protocol} → {tool.endpoint}
+                            </p>
+                            {p ? (
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
+                                <span className="text-ink-faint">{tr("运行时")}</span>
+                                {(
+                                  [
+                                    ['Node', p.result.runtimes.node],
+                                    ['npm', p.result.runtimes.npm],
+                                    ['Python', p.result.runtimes.python3],
+                                    ['pip', p.result.runtimes.pip],
+                                  ] as [string, string | null][]
+                                ).map(([name, bin]) => (
+                                  <span key={name} className={bin ? 'text-ok' : 'text-ink-faint/60'}>
+                                    {name} {bin ? '✓' : '—'}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                          {installed ? (
+                            <div className="flex w-full flex-wrap items-center gap-1.5" title={tr("此 CLI 单独使用的模型；留空则跟随提供商默认模型")}>
+                              <span className="text-[11px] text-ink-faint">{tr("模型")}</span>
+                              <Select
+                                aria-label={trt`${CLI_LABEL[tool.id]} 使用模型`}
+                                className="min-w-64 max-w-full"
+                                title={
+                                  overrideModel
+                                    ? trt`当前模型：${overrideModel}`
+                                    : tr("当前跟随提供商默认模型")
+                                }
+                                disabled={!!busy || savingModel === tool.id}
+                                value={overrideModel ?? ''}
+                                onChange={(e) => void saveModel(tool.id, e.target.value)}
+                              >
+                                <option value="">{tr("跟随提供商默认")}</option>
+                                {(models[tool.protocol] ?? []).map((m) => (
+                                  <option key={`${m.providerId}:${m.model}`} value={m.model}>
+                                    {tr(m.model)}（{tr(m.providerName)}{m.isDefault ? tr("，默认") : ''}）
+                                  </option>
+                                ))}
+                              </Select>
+                              {savingModel === tool.id ? <span className="text-[10.5px] text-ink-faint">{tr("保存中…")}</span> : null}
+                            </div>
+                          ) : null}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!installed ? (
+                              <Button
+                                variant="primary"
+                                disabled={busy === `install:${tool.id}` || container.status !== 'running'}
+                                onClick={() => void install(tool.id)}
+                                title={local ? tr("在本机安装 CLI") : !runtimeOk ? tr("缺少 Node.js 时会在安装过程中自动补齐") : tr("在容器内安装 CLI")}
+                              >
+                                <Download className="size-3.5" />
+                                {busy === `install:${tool.id}` ? tr("安装中…") : tr("一键安装")}
+                              </Button>
+                            ) : (
+                              <>
+                                <Button
+                                  variant={configured ? 'secondary' : 'primary'}
+                                  disabled={!!busy || container.status !== 'running'}
+                                  onClick={() =>
+                                    void act(`config:${tool.id}`, () =>
+                                      api.post(`/api/containers/${containerId}/cli/${tool.id}/configure`).then(() =>
+                                        toast.push(configured ? tr("已重新写入网关配置") : trt`${CLI_LABEL[tool.id]} 已接入网关`, 'success'),
+                                      ),
+                                    )
+                                  }
+                                >
+                                  <Settings2 className="size-3.5" />
+                                  {configured ? tr("重新配置") : tr("接入网关")}
+                                </Button>
+                                {configured ? (
+                                  <Button
+                                    disabled={!!busy}
+                                    onClick={() =>
+                                      void act(`remove:${tool.id}`, async () => {
+                                        await api.del(`/api/containers/${containerId}/cli/${tool.id}/config`);
+                                        toast.push(tr("已移除网关配置"), 'warn');
+                                      })
+                                    }
+                                  >{tr("\n                                    移除配置\n                                  ")}</Button>
+                                ) : null}
+                                <Button variant="ghost" disabled={!!busy} onClick={() => setConfirmUninstall(tool.id)} aria-label={trt`卸载 ${CLI_LABEL[tool.id]}`}>
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {!installed && p && !runtimeOk ? (
+                          <p className="mt-2.5 flex items-start gap-1.5 rounded-md border border-info/25 bg-info/5 px-3 py-2 text-[11.5px] text-info text-pretty">
+                            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                            {local
+                              ? trt`缺少 ${tool.requiresRuntime === 'node' ? 'Node.js/npm' : 'Python'}：请先在本机安装后重试（本机安装不自动改动系统运行时）。`
+                              : tr("缺少 Node.js/npm：「一键安装」会自动补齐。")}
+                          </p>
+                        ) : null}
+
+                        {installed && p?.result.configRaw ? (
+                          <div className="mt-2.5">
+                            <CodeBlock
+                              title={tool.configHint}
+                              code={p.result.configRaw}
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </Panel>
+
+          <Panel>
+            <PanelHead title={tr("接入配置参考")} />
+            <div className="space-y-3 px-5 py-4">
+              <KV k={tr("Anthropic 端点")} v={<span className="font-mono text-[11px]">{base}/anthropic</span>} />
+              <KV k={tr("OpenAI 兼容端点")} v={<span className="font-mono text-[11px]">{base}/openai/v1</span>} />
+              <KV k={tr("Codex 端点")} v={<span className="font-mono text-[11px]">{base}/codex/v1</span>} />
+              <KV k={tr("虚拟 Key")} v={<span className="font-mono text-[11px] text-accent">{key}</span>} />
+              <CodeBlock title={local ? tr("在本机自测网关连通性") : tr("在容器内自测网关连通性")} code={curlSample} />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  disabled={busy === 'check' || container.status !== 'running'}
+                  onClick={async () => {
+                    setBusy('check');
+                    try {
+                      const res = await api.post<{ ok: boolean; via: string; detail: string }>(
+                        `/api/containers/${containerId}/gateway-check`,
+                      );
+                      setCheck(res);
+                      toast.push(
+                        res.ok
+                          ? trt`${local ? tr("本机") : tr("容器")} → 网关连通（via ${res.via}）`
+                          : trt`连通性自检未通过${local ? '' : tr("，请检查 publicHost 设置")}`,
+                        res.ok ? 'success' : 'error',
+                      );
+                    } catch (e) {
+                      toast.push((e as Error).message, 'error');
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}
+                >
+                  {busy === 'check' ? tr("自检中…") : local ? tr("本机自检连通性") : tr("容器内自检连通性")}
+                </Button>
+                {check ? (
+                  <Badge tone={check.ok ? 'ok' : 'err'} dot={false}>
+                    {check.ok ? trt`可达（via ${check.via}）` : tr("不可达")}
+                  </Badge>
+                ) : null}
+              </div>
+              {check && !check.ok ? (
+                <pre className="max-h-32 overflow-auto rounded-md border border-line bg-canvas px-3 py-2 font-mono text-[10.5px] leading-4 text-err">
+                  {check.detail || tr("无输出")}
+                </pre>
+              ) : null}
+            </div>
+          </Panel>
+        </div>
+
+        <div className="space-y-4">
+          <Panel>
+            <PanelHead title={tr("任务进度")} desc={job ? job.title : tr("暂无进行中的任务")} />
+            {job ? (
+              <div className="px-5 py-4">
+                <ul className="space-y-3">
+                  {job.steps.map((s, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <span className="mt-0.5">
+                        <StepIcon status={s.status} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className={cn('text-[12px]', s.status === 'pending' ? 'text-ink-faint' : 'text-ink')}>
+                          {s.label}
+                        </p>
+                        {s.detail ? (
+                          <p className="mt-0.5 font-mono text-[10.5px] break-words text-ink-faint">{s.detail}</p>
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                {job.error ? (
+                  <p className="mt-3 rounded-md border border-err/25 bg-err/5 px-3 py-2 text-[11.5px] text-err text-pretty">
+                    {job.error}
+                  </p>
+                ) : null}
+                {job.output ? (
+                  <details className="mt-3">
+                    <summary className="cursor-pointer text-[11px] text-ink-faint">{tr("安装日志")}</summary>
+                    <pre className="mt-1.5 max-h-40 overflow-auto rounded-md border border-line bg-canvas px-3 py-2 font-mono text-[10.5px] leading-4 text-ink-dim">
+                      {job.output}
+                    </pre>
+                  </details>
+                ) : null}
+              </div>
+            ) : live.jobs.length ? (
+              <p className="px-5 py-4 text-xs text-ink-faint">
+                最近任务：{live.jobs[0].title}（{JOB_STATUS_LABEL[live.jobs[0].status] ?? live.jobs[0].status}）
+              </p>
+            ) : (
+              <p className="px-5 py-6 text-center text-xs text-ink-faint">{tr("暂无任务")}</p>
+            )}
+          </Panel>
+
+          <Panel>
+            <PanelHead title={local ? tr("节点信息") : tr("容器信息")} />
+            <div className="px-5 py-3">
+              <KV k={local ? tr("节点 ID") : tr("容器 ID")} v={<span className="font-mono text-[10.5px]">{container.id.slice(0, 12)}</span>} />
+              <KV k={local ? tr("类型") : tr("镜像")} v={<span className="font-mono text-[10.5px]">{tr(local ? "Windows 宿主机" : container.image)}</span>} />
+              <KV k={tr("网络模式")} v={detail?.inspect?.networkMode ?? '—'} mono />
+              <KV k={tr("创建时间")} v={detail?.inspect?.created ? fmtDateTime(detail.inspect.created) : '—'} />
+              <KV k={tr("纳入管理")} v={tr(container.matchedBy ?? "未纳管")} />
+              <KV k={tr("虚拟 Key")} v={<span className="font-mono text-[10.5px]">{key}</span>} />
+              {!local && detail?.inspect?.mounts.length ? (
+                <div className="mt-2 border-t border-line pt-2">
+                  <p className="mb-1 text-[11px] text-ink-faint">{tr("挂载")}</p>
+                  <ul className="space-y-0.5">
+                    {detail.inspect.mounts.slice(0, 4).map((m) => (
+                      <li key={m} className="truncate font-mono text-[10.5px] text-ink-dim">
+                        {m}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              <div className="mt-2 flex items-center justify-between border-t border-line pt-2">
+                <span className="text-[11px] text-ink-faint">{tr("复制虚拟 Key")}</span>
+                <CopyButton value={container.virtualKey ?? ''} />
+              </div>
+            </div>
+          </Panel>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={!!confirmUninstall}
+        onClose={() => setConfirmUninstall(null)}
+        title={trt`卸载 ${confirmUninstall ? CLI_LABEL[confirmUninstall] : ''}？`}
+        desc={local
+          ? tr("移除网关配置并卸载本机 CLI。单二进制工具只移除配置，不删除安装目录。")
+          : tr("移除网关配置并卸载容器内的 CLI。不影响镜像，重新安装即可恢复。")}
+        confirmLabel={tr("确认卸载")}
+        busy={!!busy}
+        onConfirm={async () => {
+          const toolId = confirmUninstall!;
+          setConfirmUninstall(null);
+          await act(`uninstall:${toolId}`, async () => {
+            await api.post(`/api/containers/${containerId}/cli/${toolId}/uninstall`);
+            toast.push(trt`${CLI_LABEL[toolId]} 已卸载`, 'warn');
+          });
+        }}
+      />
+    </>
+  );
+}

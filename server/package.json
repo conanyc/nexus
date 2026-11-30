@@ -1,0 +1,15 @@
+{
+  "name": "@anm/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Nexus 管理面 + 内嵌网关（零运行时依赖，基于 Node 内置模块）",
+  "main": "src/main.ts",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts",
+    "dev": "node --disable-warning=ExperimentalWarning --watch src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

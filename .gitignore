@@ -1,0 +1,12 @@
+node_modules/
+dist/
+release/
+server/dist/
+.DS_Store
+*.log
+.shots/
+.shots-*/
+overview/
+*.bak
+.tmp-*/
+.workbuddy/

@@ -1,0 +1,63 @@
+# electron-builder 打包配置
+# 产出：
+#   release/Nexus-Setup-<version>.exe     —— NSIS 安装包（可选安装目录、桌面快捷方式）
+#   release/Nexus-Portable-<version>.exe  —— 免安装单文件（双击即用）
+#
+# 说明：应用本身没有第三方运行时依赖，服务端被 esbuild 打成单文件放进 resources/server，
+# 前端静态产物放进 resources/web，因此 asar 内只有主进程代码与图标，体积极小。
+
+appId: com.yhx.ai-node-manager
+productName: Nexus
+copyright: Copyright © 2026 YHX
+
+directories:
+  output: release
+  buildResources: build
+
+# 只打包桌面壳代码；node_modules 里的构建工具不进包
+files:
+  - desktop/**/*
+  - '!**/*.map'
+
+extraResources:
+  - from: server/dist/server.mjs
+    to: server/server.mjs
+  - from: web/dist
+    to: web
+
+asar: true
+compression: maximum
+
+# 统一从镜像取 Electron 二进制，避免直连 GitHub 超时
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: Nexus-${version}-${arch}.${ext}
+  # 桌面管理工具，不需要管理员权限
+  requestedExecutionLevel: asInvoker
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Nexus
+  uninstallDisplayName: Nexus
+  deleteAppDataOnUninstall: false
+  artifactName: Nexus-Setup-${version}.${ext}
+
+portable:
+  artifactName: Nexus-Portable-${version}.${ext}
+  requestExecutionLevel: user
+  unpackDirName: false

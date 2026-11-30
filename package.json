@@ -1,0 +1,36 @@
+{
+  "name": "ai-node-manager",
+  "productName": "Nexus",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Nexus —— Windows 本机与 Docker 节点的 AI CLI 统一管控中枢",
+  "author": "YHX",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "build:web": "node scripts/build.mjs web",
+    "build:server": "node scripts/build.mjs server",
+    "icon": "node scripts/make-icon.mjs",
+    "start": "node --disable-warning=ExperimentalWarning server/src/main.ts",
+    "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.mjs",
+    "desktop": "node scripts/build.mjs && electron .",
+    "desktop:pack": "node scripts/make-icon.mjs && node scripts/build.mjs && electron-builder --config electron-builder.yml --dir",
+    "dist": "node scripts/make-icon.mjs && node scripts/build.mjs && electron-builder --config electron-builder.yml",
+    "test:url": "node --disable-warning=ExperimentalWarning scripts/test-url.mjs",
+    "test": "npm run test:url"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  }
+}

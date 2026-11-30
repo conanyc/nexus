@@ -1,0 +1,90 @@
+# 实现说明
+
+面向维护者与二次开发者。README 只保留使用视角，机制细节与设计取舍都放在这里。
+
+## 1. 虚拟 Key 与来源识别
+
+每个纳管容器分配 `nm_<容器 ID 前 8 位>` 形式的虚拟 Key，Windows 本机节点固定用 `nm_localwin`。网关从请求的 `x-api-key` 或 `Authorization: Bearer` 取值反查节点，据此把每一次调用归因到具体的节点与 CLI。
+
+## 2. 网关路由与协议适配
+
+端点前缀决定协议与上游路径重写规则：
+
+- `/anthropic/v1/messages` → `${endpoint}/v1/messages`
+- `/openai/v1/chat/completions`、`/codex/v1/responses` 同理
+
+端点地址已含版本段（`/v1`、`/v2`、`/v1beta`）时按实际匹配到的长度去重，不会拼出 `/v2/v1/...` 这类重复段。根路径 `/v1/*` 也可用，按路径推断协议。`npm test` 里有 143 条 URL 拼装断言盯着这条逻辑，改路径规则会立刻红。
+
+## 3. 协议分路，不做协议转换
+
+网关只做「同协议转发 + 换 Key」，不把 OpenAI 请求翻译成 Anthropic 格式，反之亦然。所以只开 OpenAI 端点的上游接不了 Claude Code，只开 Anthropic 端点的上游也接不了 OpenAI 兼容工具。
+
+这是有意为之。两套协议的 `system` 位置、`max_tokens` 必填性、流式事件序列（`message_start → content_block_delta → message_delta` 对比 `data: [DONE]`）都不同，硬翻译必然静默丢字段。
+
+## 4. 上游能力按端点判定
+
+每个提供商记录一组端点（`anthropic` / `openai` / `responses`），而不是一个 baseUrl 加一个 kind。Codex 走 Responses API，而多数国产厂商只兼容 chat/completions，所以请求进来先判断这家厂商有没有 responses 端点，没有就返回 503 并说明缺哪个端点，不会把请求发给只支持 chat 的厂商，让用户去吃一个看不出原因的上游 404。
+
+## 5. 计量
+
+流式与非流式统一抽取 `usage`：
+
+- Anthropic：`message_start.message.usage.input_tokens` + `message_delta.usage.output_tokens`
+- OpenAI：chunk/body 的 `usage`
+- Responses API：`response.usage`
+
+缺失时按字符数估算（中英分别计权）。分时计价的模型（DeepSeek、ERNIE）按高峰价入账，成本宁可高估；官方没公开刊例价的模型价格留空、成本记 0，看板标「未定价」。成本统一以人民币记账：人民币定价直接用，美元定价按「设置 → 计价」的汇率折算，升级时历史美元流水一次性换算。
+
+## 6. 加密存储
+
+真实 Key 用 AES-256-GCM 加密落库，主密钥由 `scrypt(hostname + 用户名 + 本机随机盐)` 派生，盐单独存 `secret.key`（0600）。拷贝数据库到其他机器无法解密。接口已隔离，可替换为 OS Keychain。
+
+## 7. 模拟上游
+
+没配真实 Key 时，网关在本地生成符合协议的响应（含 SSE 事件和 usage），所以不填 Key 也能把鉴权 → 计量 → 看板走一遍，方便离线验证。
+
+## 8. 上游选择顺序与降权改投
+
+选上游的顺序：模型别名命中 → 按真实模型名反查 → 按预设模型清单认领归属 → 按协议能力挑（有真实 Key 优先）。
+
+关键规则是模拟卡不抢真实流量：内置预设播种出的 `fast` / `strong` / `kimi-for-coding` 等名字都挂在模拟卡上，一旦库里出现有真实 Key 且具备该协议能力的卡，请求会改投过去（活动日志记一条「已改投」）。第三顺位（预设模型清单认领）解决的是另一类问题：CLI 配的模型名只写在某张预设卡的模型清单里又没登记成别名时，网关原先会掉到「挑第一张有 Key 的卡」，把请求发给根本不认识这个模型的厂商。现在按 `preset.models` 反查归属，路由可预期。
+
+运行时还会自检上游。填了 Key 不等于能用——上游可能回 401/403（Key 填错方案、模型不放行），也可能直接连不上。遇到这两类错误，网关把该卡临时降权 5 分钟，后续请求自动改投另一张有 Key、支持该协议且未被降权的卡，同时把模型名换成新卡认得的（例如 `claude-haiku-4-5` → `qianfan-code-latest`）；收到任意 <500 的响应立即解除降权。
+
+## 9. 三个 CLI 的安装与配置（2026-11 实测）
+
+三个 CLI 的安装方式各不相同：
+
+- **Claude Code**：`npm install -g @anthropic-ai/claude-code`，需要 Node ≥ 18。一键安装会自动：检测/补齐 Node → 选安装源（官方源不可达时切 `registry.npmmirror.com`）→ 按当前架构裁剪平台包（`--os=linux --cpu=x64 --libc=glibc`；不裁剪会把 darwin/win32 二进制全下一遍，600MB+、5 分钟以上，裁剪后约 235MB、十几秒）→ 合并写入 `~/.claude/settings.json`（`hasCompletedOnboarding` 与 `env` 一起写，跳过首启引导）。网关地址/Key 只写 settings.json、不写 `~/.bashrc`；另写一个独立块 `export CLAUDE_CODE_AUTO_MODE_SERVER=0`，关闭经网关中转时不可用的 auto mode 服务端安全检查（同一开关也写进 settings.json 的 env 作非交互兜底），历史遗留网关块自动清除。最后 `claude --version` 校验。npm 整条路失败时退回官方原生脚本 `curl -fsSL https://claude.ai/install.sh | bash`。
+- **Codex CLI**：`npm install -g @openai/codex`，需要 Node ≥ 22，配置写 `~/.codex/config.toml`（`wire_api = "responses"` → 网关 `/codex/v1`）。
+- **Kimi Code CLI**：官方已归档 PyPI 上的 `kimi-cli`（summary 明写 no longer maintained，且要求 Python ≥ 3.12，基础镜像的 3.10 装不上）。现役版本是单二进制分发：`curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash`，装到 `~/.kimi-code/bin`，不需要容器内有 Node 或 Python。它不读 `OPENAI_BASE_URL` 之类的环境变量，只能写 `~/.kimi-code/config.toml`（`type = "openai"` + `base_url` + `api_key`），所以配置写进该文件。
+
+Claude Code 接入时只写 `~/.claude/settings.json`，会清掉用户原有的其它厂商鉴权键（如 `ANTHROPIC_AUTH_TOKEN`）。Codex / Kimi 在容器里写各自的 `config.toml` 并在 shell 标记区块注入变量；在 Windows 本机只写 `%USERPROFILE%\.codex\config.toml` / `%USERPROFILE%\.kimi-code\config.toml`。原文件自动备份，移除配置时原样还原。
+
+## 10. 依赖自动补齐
+
+点「一键安装」时，探测到运行时缺失或版本不足会就地补装：
+
+- Node 版本不够 → 下载官方 tarball（`nodejs.org/dist`，失败自动退 `npmmirror`）解压到 `/usr/local/node-<ver>`，软链 `node/npm/npx` 进 `/usr/local/bin`，npm 全局前缀设为 `/usr/local`；Alpine/musl 改走 `apk add nodejs npm`。
+- 缺 `pip` → 先 `python3 -m ensurepip`，再退包管理器；Python 版本低于要求时用 `uv` 拉一个独立解释器，不动系统 Python。
+- 每一步作为独立步骤出现在「任务进度」里，失败时给出具体原因（断网、架构不支持、无包管理器等）。
+- 注入的环境变量按工具分块（`# >>> ai-node-manager:<tool> >>>`），配一个工具不会冲掉另一个工具的变量。
+- 配置前先做上游自检：把有真实 Key 且支持该协议的卡并行探一遍（空请求，不计费），优先选真能用的；某张卡的 Key 被上游拒绝时会自动跳过并在结果里写明原因。
+
+## 11. 技术选型说明（与设计文档的差异）
+
+设计文档推荐 Tauri（Rust + React）承载 GUI、Go 承载网关。实际交付采用 Node.js 22 + React/Vite/Tailwind 的一体化实现：
+
+| 设计建议 | 本实现 | 原因 |
+| --- | --- | --- |
+| Tauri 桌面壳（Rust） | Electron 45 桌面壳，主进程托管窗口，服务端作为子进程以纯 Node 模式运行 | Electron 自带 Chromium + Node，一套运行时同时解决窗口和服务端运行环境，打包后双击即用；代价是安装包约 120 MB。前端是纯静态产物、服务端是单文件 mjs，迁 Tauri 时前者直接复用、后者作为 sidecar 保留，主进程逻辑约 200 行可平移 |
+| Go 网关（独立进程） | 同进程内嵌网关（Node `http`/`https`） | 单进程部署本就更适合这个规模；省掉跨进程配置同步，热更新天然生效。网关模块与业务解耦（`server/src/gateway/*`），需要时可平移到 Go 或独立 Node 进程 |
+| SQLite（better-sqlite3） | `node:sqlite`（Node 内置） | 零原生依赖、免编译 |
+| OS Keychain 存 Key | AES-256-GCM + 机器绑定密钥 | 纯 Node 无法调用 Credential Manager；用等价强度方案替代，`core/crypto.ts` 接口已隔离 |
+| Docker Engine API | 同（不依赖 docker CLI） | 已验证 Windows 命名管道直连 |
+
+真实取舍的边界见 `docs/testing.md` §6。
+
+## 12. 千帆价格自动同步
+
+`node scripts/sync-qianfan-prices.mjs` 预览差异，加 `--apply` 写入；已配置每周一 09:00 自动抓取官网「模型服务计费」页更新。口径为活动价优先 + 高峰档、单位换算成元/百万 Token，只更新预设里已有的模型（不新增、不猜价），同时写入 `presets.ts`（新播种生效）与本机数据库别名（老用户生效）。官网改版导致解析失败时会报告错误、不写入。源码预设更新后需重新打包桌面版才生效；`--apply` 前建议先关闭运行中的应用，避免数据库占用。
