@@ -6,9 +6,22 @@
 
 ## 1. Preparation
 
-### 1.1 GitHub Token
+### 1.1 GitHub Credentials
 
-The script reads credentials only from the `GH_TOKEN` environment variable and **never writes them to any file in the repo**. You need a fine-grained PAT with at least:
+The script resolves credentials in this order and **never writes them to any file in the repo**:
+
+1. The `GH_TOKEN` environment variable (used first if set)
+2. Otherwise it falls back to **Git Credential Manager** (`git credential fill` — the `github.com` account already logged in via GCM)
+
+**Option 2 is recommended**: if `git push` on this machine no longer asks for a password, you need no extra setup. Verify with:
+
+```bash
+printf "protocol=https\nhost=github.com\n\n" | git credential fill
+```
+
+It prints `username=` and `password=` in clear text — keep that output private.
+
+If you prefer a fine-grained PAT, it needs at least:
 
 - `Contents: read and write` (to push tags and create releases)
 - Access to the `ycconancn/nexus` repository
@@ -19,7 +32,7 @@ Set it in PowerShell (current session only):
 $env:GH_TOKEN = "github_pat_xxxx"
 ```
 
-To persist it, use `setx GH_TOKEN "github_pat_xxxx"` (takes effect in new terminals).
+To persist it, use `setx GH_TOKEN "github_pat_xxxx"` (takes effect in new terminals). **Note that `GH_TOKEN` overrides the credential manager** — if it holds an under-privileged token, run `Remove-Item Env:GH_TOKEN` to clear it.
 
 > Security: a token is equivalent to your password. Never commit it or paste it into chats or logs. If it was ever exposed, revoke and recreate it in GitHub Settings.
 
@@ -75,9 +88,11 @@ npm run release -- --skip-publish
 
 - **Tag already exists**: bump `package.json`, or run `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`.
 - **Nexus.exe is running**: exit the app and retry (a locked exe breaks packaging).
-- **GH_TOKEN missing or insufficient**: check the environment variable and the PAT's `Contents` permission.
-  - `403 Resource not accessible by personal access token` means the token has no `Contents` access to the repo: for a fine-grained PAT set `Settings → Repository permissions → Contents` to `Read and write` (`Read` alone is not enough — creating a Release needs write).
-  - The script validates the token before packaging (`GET /repos/:owner/:repo`) and exits immediately if the permission is missing, so you don't waste a full build.
+- **Credentials missing or insufficient**: the script logs `校验凭证权限（source）` / `Validating credential permissions (source)` first — check what it reports.
+  - Source `环境变量 GH_TOKEN` / `GH_TOKEN`: the variable may hold an expired or under-privileged token (`Remove-Item Env:GH_TOKEN` clears it and falls back to the credential manager).
+  - Source `Git 凭据管理器` / `Git Credential Manager`: confirm `git credential fill` returns a `github.com` credential; if not, run `git push` once to log in again.
+  - `403 Resource not accessible by personal access token` means the credential has no `Contents` access to the repo: for a fine-grained PAT set `Settings → Repository permissions → Contents` to `Read and write` (`Read` alone is not enough — creating a Release needs write).
+  - The script validates the credential before packaging (`GET /repos/:owner/:repo`) and exits immediately if the permission is missing, so you don't waste a full build.
 - **Push succeeded but upload failed**: the tag is already on the remote; create the Release manually on GitHub, or delete the remote tag and rerun.
 - **No build artifacts**: check `node scripts/build.mjs` and the targets in `electron-builder.yml`.
 

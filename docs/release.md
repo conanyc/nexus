@@ -6,9 +6,22 @@
 
 ## 1. 准备
 
-### 1.1 GitHub Token
+### 1.1 GitHub 凭证
 
-脚本只从环境变量 `GH_TOKEN` 读取凭证，**不会写入仓库任何文件**。需要 Fine-grained PAT，权限至少包含：
+脚本按以下顺序取凭证，**不会写入仓库任何文件**：
+
+1. 环境变量 `GH_TOKEN`（若已设置，优先使用）
+2. 未设置时回落到 **Git 凭据管理器**（`git credential fill`，即 GCM 中已登录的 `github.com` 账号）
+
+**推荐直接用第 2 种**：只要本机 Git 已登录过 GitHub（`git push` 不再要密码），就无需任何额外配置。可先验证：
+
+```bash
+printf "protocol=https\nhost=github.com\n\n" | git credential fill
+```
+
+会输出 `username=` 与 `password=`（明文，注意别外泄）。
+
+若要用 Fine-grained PAT，权限至少包含：
 
 - `Contents: read and write`（用于 push tag 和创建 Release）
 - 仓库 `ycconancn/nexus` 的访问权限
@@ -19,7 +32,7 @@
 $env:GH_TOKEN = "github_pat_xxxx"
 ```
 
-若要持久化，用 `setx GH_TOKEN "github_pat_xxxx"`（新开的终端生效）。
+若要持久化，用 `setx GH_TOKEN "github_pat_xxxx"`（新开的终端生效）。**注意：一旦设置了 `GH_TOKEN`，它会覆盖凭据管理器里的凭证**，权限不足时请先 `Remove-Item Env:GH_TOKEN` 清掉。
 
 > 安全提醒：Token 等同于账号密码，不要提交到仓库、不要贴到聊天或日志里。若曾泄露，请到 GitHub Settings 撤销并重建。
 
@@ -75,9 +88,11 @@ npm run release -- --skip-publish
 
 - **tag 已存在**：改 `package.json` 版本号，或 `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`。
 - **Nexus.exe 正在运行**：退出应用后重试（exe 被占用会导致打包失败）。
-- **GH_TOKEN 缺失或权限不足**：检查环境变量与 PAT 的 `Contents` 权限。
-  - 报 `403 Resource not accessible by personal access token` 说明 token 对仓库没有 `Contents` 权限：细粒度 token 需在 `Settings → Repository permissions → Contents` 设为 `Read and write`（仅 `Read` 也不行，创建 Release 需要写）。
-  - 脚本会在打包前先校验 token（`GET /repos/:owner/:repo`），权限不足会立即退出，不会白等一次完整打包。
+- **凭证缺失或权限不足**：脚本会先打印「校验凭证权限（来源）」，按提示检查。
+  - 来源是 `环境变量 GH_TOKEN`：检查该变量是否设了过期/权限不足的旧 token（`Remove-Item Env:GH_TOKEN` 可清掉，回落到凭据管理器）。
+  - 来源是 `Git 凭据管理器`：用 `git credential fill` 确认能取到 `github.com` 凭证，必要时重新 `git push` 一次完成登录。
+  - 报 `403 Resource not accessible by personal access token` 说明凭证对仓库没有 `Contents` 权限：细粒度 token 需在 `Settings → Repository permissions → Contents` 设为 `Read and write`（仅 `Read` 也不行，创建 Release 需要写）。
+  - 脚本会在打包前先校验凭证（`GET /repos/:owner/:repo`），权限不足会立即退出，不会白等一次完整打包。
 - **push 成功但 Release 上传失败**：tag 已推到远端，可到 GitHub 页面手动补建 Release，或修复后重跑（需先删远端 tag）。
 - **打包产物为空**：检查 `node scripts/build.mjs` 是否成功，以及 `electron-builder.yml` 的 target 配置。
 

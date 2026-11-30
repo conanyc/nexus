@@ -3,11 +3,11 @@
  * Nexus 一键发布：打包 exe → 提交 → 打 tag → push → GitHub Release 上传
  *
  * 用法（Windows PowerShell）：
- *   $env:GH_TOKEN = "github_pat_xxx"; npm run release
- *   $env:GH_TOKEN = "github_pat_xxx"; npm run release -- --dry-run
+ *   npm run release
+ *   npm run release -- --dry-run
  *
  * Git Bash：
- *   GH_TOKEN=github_pat_xxx npm run release -- --dry-run
+ *   npm run release -- --dry-run
  *
  * 选项：
  *   --dry-run       只预览每一步，不改任何状态、不联网发布
@@ -15,7 +15,9 @@
  *   --no-commit     不自动提交工作区改动（要求工作区已干净）
  *   --notes "..."   自定义 Release 说明（也可用 RELEASE_NOTES 环境变量）
  *
- * 凭证：只从环境变量 GH_TOKEN 读取，永不写入仓库。
+ * 凭证：优先读环境变量 GH_TOKEN；未设置时回落到 Git 凭据管理器
+ * （`git credential fill`，即 GCM 中已登录的 github.com 账号）。
+ * 凭证只在内存中使用，永不写入仓库任何文件。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,10 +47,37 @@ function step(msg) {
   console.log(`\n[release] ${msg}`);
 }
 
-/** GitHub API 请求头（凭证只从 GH_TOKEN 读取） */
+/** 从 Git 凭据管理器读取 github.com 的凭证（GCM / cache 等 helper） */
+function ghTokenFromGit() {
+  const r = spawnSync('git', ['credential', 'fill'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    input: 'protocol=https\nhost=github.com\n\n',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+  });
+  if (r.status !== 0) return '';
+  const m = (r.stdout || '').match(/^password=(.*)$/m);
+  return m ? m[1].trim() : '';
+}
+
+let tokenCache;
+
+/** 凭证：优先 GH_TOKEN，其次 Git 凭据管理器；只解析一次并缓存 */
+function getToken() {
+  if (tokenCache === undefined) tokenCache = process.env.GH_TOKEN || ghTokenFromGit();
+  return tokenCache;
+}
+
+/** 凭证来源描述（用于日志，不含明文） */
+function tokenSource() {
+  if (process.env.GH_TOKEN) return '环境变量 GH_TOKEN';
+  return 'Git 凭据管理器（git credential fill）';
+}
+
+/** GitHub API 请求头 */
 function ghHeaders() {
   return {
-    Authorization: `Bearer ${process.env.GH_TOKEN}`,
+    Authorization: `Bearer ${getToken()}`,
     Accept: 'application/vnd.github+json',
     'User-Agent': 'nexus-release-script',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -109,7 +138,7 @@ async function main() {
   if (DRY) {
     console.log(`  版本 ${version} / tag ${tag} / 分支 ${branch} / 远端 ${owner}/${repo}`);
     console.log(`  未提交改动 ${dirty ? dirty.split('\n').length : 0} 项`);
-    console.log(`  GH_TOKEN ${process.env.GH_TOKEN ? '已设置' : '未设置'}`);
+    console.log(`  凭证来源 ${tokenSource()}（dry-run 不解析）`);
   }
 
   // Windows 上若应用正在运行，回拷 exe 会被占用；提前拦截并给出人话提示
@@ -120,24 +149,27 @@ async function main() {
     }
   }
 
-  if (!DRY && !SKIP_PUBLISH && !process.env.GH_TOKEN) {
-    fail('缺少 GH_TOKEN 环境变量。设置方法见 docs/release.md。');
+  if (!DRY && !SKIP_PUBLISH && !getToken()) {
+    fail(
+      '缺少可用凭证：GH_TOKEN 未设置，且无法从 Git 凭据管理器读取 github.com 凭证。\n' +
+        '请先 `git credential fill` 登录，或设置 GH_TOKEN。详见 docs/release.md。'
+    );
   }
 
   // 凭证预检：token 权限不足时立刻失败，避免白等一次完整打包
   if (!DRY && !SKIP_PUBLISH) {
-    step('校验 GH_TOKEN 权限');
+    step(`校验凭证权限（${tokenSource()}）`);
     const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers: ghHeaders() });
     if (!res.ok) {
       const detail = await res.text();
       fail(
-        `GH_TOKEN 无法访问 ${owner}/${repo}（HTTP ${res.status}）：${detail.slice(0, 300)}\n` +
-          '请确认 token 未过期，且对该仓库有 Contents 读写权限（细粒度 token：Settings → Repository permissions → Contents → Read and write）。'
+        `当前凭证无法访问 ${owner}/${repo}（HTTP ${res.status}）：${detail.slice(0, 300)}\n` +
+          '请确认凭证未过期，且对该仓库有 Contents 读写权限（细粒度 token：Settings → Repository permissions → Contents → Read and write）。'
       );
     }
     const info = await res.json();
     if (info.permissions && info.permissions.push !== true) {
-      fail('GH_TOKEN 对该仓库没有写权限，无法创建 Release。请为 token 添加 Contents: Read and write 权限后重试。');
+      fail('当前凭证对该仓库没有写权限，无法创建 Release。请为 token 添加 Contents: Read and write 权限后重试。');
     }
   }
 
