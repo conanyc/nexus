@@ -1,4 +1,5 @@
 # 实现说明
+> [English](implementation.en.md) | 中文版
 
 面向维护者与二次开发者。README 只保留使用视角，机制细节与设计取舍都放在这里。
 

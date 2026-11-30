@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+.release-build/
 server/dist/
 .DS_Store
 *.log

@@ -147,11 +147,14 @@ The Settings page also offers encrypted backup / restore (database + settings + 
 
 ## Docs
 
-- [docs/implementation.md](docs/implementation.md) — gateway routing, upstream selection, CLI install details, tech choices
-- [docs/design.md](docs/design.md) — original technical design
-- [docs/operations.md](docs/operations.md) — deployment, monitoring, backup, rollback
-- [docs/testing.md](docs/testing.md) — test strategy and quality gates
-- [docs/desktop.md](docs/desktop.md) — desktop packaging and troubleshooting
+Each document is available in English and Chinese (switch via the link on its title line):
+
+- [docs/implementation.en.md](docs/implementation.en.md) ([中文](docs/implementation.md)) — gateway routing, upstream selection, CLI install details, tech choices
+- [docs/design.en.md](docs/design.en.md) ([中文](docs/design.md)) — original technical design
+- [docs/operations.en.md](docs/operations.en.md) ([中文](docs/operations.md)) — deployment, monitoring, backup, rollback
+- [docs/testing.en.md](docs/testing.en.md) ([中文](docs/testing.md)) — test strategy and quality gates
+- [docs/desktop.en.md](docs/desktop.en.md) ([中文](docs/desktop.md)) — desktop packaging and troubleshooting
+- [docs/release.en.md](docs/release.en.md) ([中文](docs/release.md)) — one-click tag, build, and publish to GitHub Release
 
 ## License
 

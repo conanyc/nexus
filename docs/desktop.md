@@ -1,4 +1,5 @@
 # 桌面版（Windows EXE）打包与分发
+> [English](desktop.en.md) | 中文版
 
 把 Nexus 装成一个双击即用的 Windows 桌面程序：有自己的窗口、图标、托盘，不再依赖浏览器与命令行。
 

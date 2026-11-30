@@ -1,0 +1,82 @@
+# One-Click Release Guide
+
+> [中文版](release.md) | English
+
+`npm run release` runs the whole release flow in one command: **build the exe → commit changes → create a tag → push → create a GitHub Release and upload the installers**. The version comes from the `version` field in `package.json`.
+
+## 1. Preparation
+
+### 1.1 GitHub Token
+
+The script reads credentials only from the `GH_TOKEN` environment variable and **never writes them to any file in the repo**. You need a fine-grained PAT with at least:
+
+- `Contents: read and write` (to push tags and create releases)
+- Access to the `ycconancn/nexus` repository
+
+Set it in PowerShell (current session only):
+
+```powershell
+$env:GH_TOKEN = "github_pat_xxxx"
+```
+
+To persist it, use `setx GH_TOKEN "github_pat_xxxx"` (takes effect in new terminals).
+
+> Security: a token is equivalent to your password. Never commit it or paste it into chats or logs. If it was ever exposed, revoke and recreate it in GitHub Settings.
+
+### 1.2 Bump the Version
+
+Manually set `package.json`'s `version` to the target version (e.g. `0.2.0`). The script derives the tag `v0.2.0` and artifact names from it. If the tag already exists, the script refuses to publish and tells you why.
+
+### 1.3 Check the Working Tree
+
+By default the script stages all uncommitted changes (`git add -A`) and commits them as `chore(release): vX.Y.Z`. To publish only already-committed content, pass `--no-commit` (the working tree must then be clean).
+
+## 2. Preview First
+
+Strongly recommended: dry-run prints every command that would run, with **no build, no commit, no network calls**:
+
+```powershell
+npm run release -- --dry-run
+```
+
+## 3. Publish
+
+```powershell
+npm run release
+```
+
+What happens:
+
+1. Preflight: version format, GitHub remote, tag conflicts, credentials, working tree, and whether `Nexus.exe` is running (if so, exit it first to avoid file locks).
+2. Build: clear `NODE_OPTIONS`, regenerate icons, build frontend/backend, and have electron-builder output to the temporary directory `.release-build`.
+3. Copy both exes into `release/`, then delete the temporary directory.
+4. `git add -A` → `git commit` (if changed) → `git tag -a vX.Y.Z` → `git push origin main` → `git push origin vX.Y.Z`.
+5. Call the GitHub REST API to create a Release and upload `Nexus-Setup-X.Y.Z.exe` and `Nexus-Portable-X.Y.Z.exe`.
+6. Print the Release page URL.
+
+## 4. Options
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Preview every step without changing state or contacting the network |
+| `--skip-publish` | Build + tag + push, but skip creating the GitHub Release |
+| `--no-commit` | Do not auto-commit working-tree changes (requires a clean tree) |
+| `--notes "text"` | Custom Release notes |
+
+You can also provide notes through the `RELEASE_NOTES` environment variable. The default notes list both download files and the data-directory location.
+
+Example: tag and push only, no Release:
+
+```powershell
+npm run release -- --skip-publish
+```
+
+## 5. Failure Handling
+
+- **Tag already exists**: bump `package.json`, or run `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`.
+- **Nexus.exe is running**: exit the app and retry (a locked exe breaks packaging).
+- **GH_TOKEN missing or insufficient**: check the environment variable and the PAT's `Contents` permission.
+- **Push succeeded but upload failed**: the tag is already on the remote; create the Release manually on GitHub, or delete the remote tag and rerun.
+- **No build artifacts**: check `node scripts/build.mjs` and the targets in `electron-builder.yml`.
+
+The temporary build directory `.release-build/` is in `.gitignore` and never enters the repo; `release/` is ignored as well, so exes are distributed only via GitHub Releases.

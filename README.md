@@ -147,11 +147,14 @@ npm run dist       # 产出 release/Nexus-Setup-<版本>.exe（安装版）
 
 ## 文档
 
-- [docs/implementation.md](docs/implementation.md) —— 网关路由、上游选择、CLI 安装细节、技术选型取舍
-- [docs/design.md](docs/design.md) —— 原始技术设计
-- [docs/operations.md](docs/operations.md) —— 部署、监控、备份、回滚
-- [docs/testing.md](docs/testing.md) —— 测试策略与质量门禁
-- [docs/desktop.md](docs/desktop.md) —— 桌面版打包与排障
+每篇均提供中英双语（标题行可切换语言）：
+
+- [docs/implementation.md](docs/implementation.md)（[English](docs/implementation.en.md)）—— 网关路由、上游选择、CLI 安装细节、技术选型取舍
+- [docs/design.md](docs/design.md)（[English](docs/design.en.md)）—— 原始技术设计
+- [docs/operations.md](docs/operations.md)（[English](docs/operations.en.md)）—— 部署、监控、备份、回滚
+- [docs/testing.md](docs/testing.md)（[English](docs/testing.en.md)）—— 测试策略与质量门禁
+- [docs/desktop.md](docs/desktop.md)（[English](docs/desktop.en.md)）—— 桌面版打包与排障
+- [docs/release.md](docs/release.md)（[English](docs/release.en.md)）—— 一键打 tag、打包并发布到 GitHub Release
 
 ## License
 

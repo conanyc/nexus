@@ -1,4 +1,5 @@
 # 测试策略与验收清单 —— Nexus
+> [English](testing.en.md) | 中文版
 
 ## 1. 策略概览
 
@@ -18,7 +19,7 @@
 ```
 ✓ 管理面健康检查 /api/health
 ✓ 节点发现：Docker Engine 在线                    Docker 28.4.0 · 8 个容器
-✓ 纳管容器存在且已分配虚拟 Key                     a733-... → nm_de86f5ed
+✓ 纳管容器存在且已分配虚拟 Key                     dev-app-... → nm_xxxxxxxx
 ✓ 网关健康检查 /health                            端口 8899
 ✓ 鉴权：缺少虚拟 Key 返回 401                     missing_api_key
 ✓ 鉴权：伪造虚拟 Key 返回 401                     invalid_api_key
@@ -49,7 +50,7 @@
 
 ## 4. 真实环境验证记录
 
-验证环境：Windows 11 + Docker Desktop 4.46 / Engine 28.4.0，本机 8 个容器（rk3588 / a733 / aarch64 cross / ros2 等工具链镜像）。
+验证环境：Windows 11 + Docker Desktop 4.46 / Engine 28.4.0，本机 8 个容器（多种架构的工具链镜像）。
 
 | 验证点 | 方法 | 结果 |
 | --- | --- | --- |
