@@ -8,6 +8,9 @@
  *   404/405 —— 路径不存在，基本可以断定端点地址写错
  * 早先版本探 /v1/models，很多厂商不开放这个接口，404 会被误判成"可达"，
  * 掩盖地址拼错的问题（千帆套餐地址就踩过）。
+ *
+ * 网络层失败（超时/断连）自动重试一次：上游 CDN 普遍双节点，偶发单边抖动
+ * 不该被判成"端点不可用"。HTTP 状态错误是确定性结果，不重试。
  */
 import { targetUrl } from '../gateway/url.ts';
 import { findPreset } from '../config/presets.ts';
@@ -33,6 +36,8 @@ export interface ProbeResult {
   suggestPreset?: string;
 }
 
+const PROBE_TIMEOUT_MS = 8000;
+
 export async function probeEndpoint(ep: ProviderEndpoint, key: string, model: string): Promise<ProbeResult> {
   const started = Date.now();
   const headers: Record<string, string> = {
@@ -49,85 +54,117 @@ export async function probeEndpoint(ep: ProviderEndpoint, key: string, model: st
 
   const probePath =
     ep.protocol === 'anthropic' ? '/v1/messages' : ep.protocol === 'responses' ? '/v1/responses' : '/v1/chat/completions';
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
-  try {
-    const res = await fetch(targetUrl(ep, probePath), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(probeBody(ep.protocol, model)),
-      signal: ctrl.signal,
-    });
-    clearTimeout(timer);
-    const latencyMs = Date.now() - started;
-    if (res.ok) {
-      return { label: ep.label, protocol: ep.protocol, status: res.status, ok: true, message: '端点可达（实现了空请求）', latencyMs };
-    }
-    // 非 2xx 时读一下响应体：上游的错误码比 HTTP 状态码有用得多
-    const bodyText = await res.text().catch(() => '');
-    const hint = explainUpstreamAuthError(bodyText);
-    const code = upstreamErrorCode(bodyText) ?? undefined;
-    if (hint) {
+  const url = targetUrl(ep, probePath);
+
+  /** 单趟探测：拿到 HTTP 响应走结果分支；网络层异常（超时/断连）交给外层重试 */
+  const runOnce = async (): Promise<
+    { kind: 'result'; result: ProbeResult } | { kind: 'network'; error: Error; aborted: boolean }
+  > => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(probeBody(ep.protocol, model)),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      const latencyMs = Date.now() - started;
+      if (res.ok) {
+        return {
+          kind: 'result',
+          result: { label: ep.label, protocol: ep.protocol, status: res.status, ok: true, message: '端点可达（实现了空请求）', latencyMs },
+        };
+      }
+      // 非 2xx 时读一下响应体：上游的错误码比 HTTP 状态码有用得多
+      const bodyText = await res.text().catch(() => '');
+      const hint = explainUpstreamAuthError(bodyText);
+      const code = upstreamErrorCode(bodyText) ?? undefined;
+      if (hint) {
+        return {
+          kind: 'result',
+          result: {
+            label: ep.label,
+            protocol: ep.protocol,
+            status: res.status,
+            ok: false,
+            message: hint.hint,
+            code,
+            suggestPreset: hint.suggestPreset,
+            latencyMs,
+          },
+        };
+      }
+      if (res.status === 400 || res.status === 422) {
+        return {
+          kind: 'result',
+          result: {
+            label: ep.label,
+            protocol: ep.protocol,
+            status: res.status,
+            ok: true,
+            message: `路径正确，Key 有效（上游按预期拒绝了空请求，HTTP ${res.status}）`,
+            latencyMs,
+          },
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return {
+          kind: 'result',
+          result: {
+            label: ep.label,
+            protocol: ep.protocol,
+            status: res.status,
+            ok: false,
+            message: `端点存在，但这个 Key 不被接受（HTTP ${res.status}）：${bodyText.slice(0, 160) || '上游没返回错误详情'}`,
+            latencyMs,
+          },
+        };
+      }
+      if (res.status === 404 || res.status === 405) {
+        return {
+          kind: 'result',
+          result: {
+            label: ep.label,
+            protocol: ep.protocol,
+            status: res.status,
+            ok: false,
+            message: `路径不存在（HTTP ${res.status}），端点地址可能拼错了：${url}`,
+            latencyMs,
+          },
+        };
+      }
       return {
-        label: ep.label,
-        protocol: ep.protocol,
-        status: res.status,
-        ok: false,
-        message: hint.hint,
-        code,
-        suggestPreset: hint.suggestPreset,
-        latencyMs,
+        kind: 'result',
+        result: { label: ep.label, protocol: ep.protocol, status: res.status, ok: false, message: `上游返回 HTTP ${res.status}`, latencyMs },
       };
+    } catch (e) {
+      clearTimeout(timer);
+      return { kind: 'network', error: e as Error, aborted: ctrl.signal.aborted };
     }
-    if (res.status === 400 || res.status === 422) {
-      return {
-        label: ep.label,
-        protocol: ep.protocol,
-        status: res.status,
-        ok: true,
-        message: `路径正确，Key 有效（上游按预期拒绝了空请求，HTTP ${res.status}）`,
-        latencyMs,
-      };
-    }
-    if (res.status === 401 || res.status === 403) {
-      return {
-        label: ep.label,
-        protocol: ep.protocol,
-        status: res.status,
-        ok: false,
-        message: `端点存在，但这个 Key 不被接受（HTTP ${res.status}）：${bodyText.slice(0, 160) || '上游没返回错误详情'}`,
-        latencyMs,
-      };
-    }
-    if (res.status === 404 || res.status === 405) {
-      return {
-        label: ep.label,
-        protocol: ep.protocol,
-        status: res.status,
-        ok: false,
-        message: `路径不存在（HTTP ${res.status}），端点地址可能拼错了：${targetUrl(ep, probePath)}`,
-        latencyMs,
-      };
-    }
-    return {
-      label: ep.label,
-      protocol: ep.protocol,
-      status: res.status,
-      ok: false,
-      message: `上游返回 HTTP ${res.status}`,
-      latencyMs,
-    };
-  } catch (e) {
-    clearTimeout(timer);
-    return {
-      label: ep.label,
-      protocol: ep.protocol,
-      status: null,
-      ok: false,
-      message: `连接失败：${(e as Error).message}`,
-      latencyMs: Date.now() - started,
-    };
+  };
+
+  // 网络层失败自动重试一次：CDN 双节点下偶发单边抖动（超时/断连）一次重试即可抹平。
+  // HTTP 状态错误（401/404/套餐不支持等）是确定性结果，不重试，避免对真实上游重复打请求。
+  let netFail: { error: Error; aborted: boolean } | null = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const r = await runOnce();
+    if (r.kind === 'result') return r.result;
+    netFail = r;
   }
+  const latencyMs = Date.now() - started;
+  const message = netFail!.aborted
+    ? `连接超时（${PROBE_TIMEOUT_MS / 1000} 秒无响应，自动重试 1 次仍超时）。多为上游瞬时抖动或本机网络波动，稍后重新测试通常可恢复`
+    : `连接失败：${netFail!.error.message}`;
+  return {
+    label: ep.label,
+    protocol: ep.protocol,
+    status: null,
+    ok: false,
+    message,
+    latencyMs,
+  };
 }
 
 /**
