@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build as esbuildBuild } from 'esbuild';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const target = process.argv[2] || 'all';
@@ -36,24 +37,30 @@ function buildWeb() {
   run('前端 → web/dist', [vite, 'build', path.join(ROOT, 'web')]);
 }
 
-function buildServer() {
-  const esbuild = path.join(ROOT, 'node_modules', 'esbuild', 'bin', 'esbuild');
-  run('服务端 → server/dist/server.mjs', [
-    esbuild,
-    path.join(ROOT, 'server', 'src', 'main.ts'),
-    '--bundle',
-    '--platform=node',
-    '--format=esm',
-    '--target=node22',
-    `--outfile=${path.join(ROOT, 'server', 'dist', 'server.mjs')}`,
-    '--external:node:*',
-    '--legal-comments=none',
-    '--log-level=warning',
-  ]);
+async function buildServer() {
+  const started = Date.now();
+  console.log('› 服务端 → server/dist/server.mjs');
+  try {
+    await esbuildBuild({
+      entryPoints: [path.join(ROOT, 'server', 'src', 'main.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node22',
+      outfile: path.join(ROOT, 'server', 'dist', 'server.mjs'),
+      external: ['node:*'],
+      legalComments: 'none',
+      logLevel: 'warning',
+    });
+  } catch (err) {
+    console.error(`✗ 服务端构建失败：${err.message}`);
+    process.exit(1);
+  }
+  console.log(`✓ 服务端 → server/dist/server.mjs ${((Date.now() - started) / 1000).toFixed(1)}s`);
 }
 
 if (target === 'web' || target === 'all') buildWeb();
-if (target === 'server' || target === 'all') buildServer();
+if (target === 'server' || target === 'all') await buildServer();
 
 const webIndex = path.join(ROOT, 'web', 'dist', 'index.html');
 const serverOut = path.join(ROOT, 'server', 'dist', 'server.mjs');
