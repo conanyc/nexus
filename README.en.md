@@ -9,46 +9,46 @@
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 
-A desktop tool that wires AI CLIs (Claude Code, Codex CLI, Kimi CLI) running on a Windows host and inside Docker containers to a single local gateway. The CLIs live on the nodes; real API keys and usage accounting live on the gateway.
+Nexus is a desktop tool that connects AI CLIs (Claude Code, Codex CLI, Kimi CLI) running on a Windows host and inside Docker containers to a single local gateway. CLIs are installed on the nodes; real API keys and usage data are stored centrally on the gateway.
 
 ![Overview](docs/screenshots/01-overview.png)
 
-Nothing touches your images: no Dockerfile edits, no rebuilds, no container restarts. Everything happens after the containers are up, through the Docker Engine API (`exec`) and config injection.
+The tool does not modify container images: no Dockerfile changes, no rebuilds, and no container restarts. All operations run against live containers through the Docker Engine API (`exec`) and configuration injection.
 
-## The problem it solves
+## Problems addressed
 
-| Today | With Nexus |
+| Current challenge | Nexus approach |
 | --- | --- |
-| Every container needs its own API key; rotating one means touching each container | The gateway holds the real keys, nodes use virtual keys (`nm_xxxxxxxx`); rotate once |
-| No idea which container, CLI, or model burned how much | The gateway meters tokens and cost per request, attributed by node / CLI / model, billed in CNY |
-| CLI install, config, and lifecycle scattered across containers | One place: probe → one-click install → config injection → verify |
-| Switching models means editing every container | Model aliases (`fast` / `strong`) map to real models at the gateway; CLIs never notice |
+| Each container requires its own API key; rotation requires updating every container | The gateway holds the real keys; nodes use virtual keys (`nm_xxxxxxxx`); rotation happens in one place |
+| No visibility into cost by container, CLI, or model | The gateway meters tokens and cost per request, attributed by node / CLI / model, denominated in CNY |
+| CLI installation, configuration, and lifecycle management scattered across containers | A single entry point: probe → install → config injection → verify |
+| Switching models requires editing every container | Model aliases (`fast` / `strong`) map to real models at the gateway, transparent to CLIs |
 
 ## Features
 
-- One-click install for all three CLIs; missing Node or pip gets patched on the spot
-- Virtual key system: real keys stay on the gateway (AES-256-GCM at rest), rotation and revocation touch one place
-- Usage dashboard: 24-hour / 7-day trends, per-node and per-model breakdown, CSV export, CNY pricing throughout
-- Model selection: a default model per provider, with per-node, per-CLI overrides
-- Auto-managed nodes: containers whose name or image matches a keyword (`builder`, `crosscompile`, ...) join automatically
-- Simulated upstream: auth, metering, and the dashboard all work without a real key, so you can test offline
+- One-click installation for all three CLIs; missing Node or pip dependencies are installed automatically
+- Virtual key system: real keys stay on the gateway (AES-256-GCM at rest); rotation and revocation happen in one place
+- Usage dashboard: 24-hour / 7-day trends, per-node and per-model breakdown, CSV export, CNY-denominated costs
+- Model selection: a default model per provider, with overrides per node and CLI
+- Auto-managed nodes: containers whose name or image matches a keyword (`builder`, `crosscompile`, etc.) join automatically
+- Simulated upstream: authentication, metering, and the dashboard work without a real key, enabling offline testing at no cost
 
 ## Getting started
 
-You need Node.js ≥ 22.18 (the server uses only built-in modules, no native deps) and a reachable Docker Desktop or Docker Engine.
+Requirements: Node.js ≥ 22.18 (the server uses only built-in modules, with no native dependencies) and network access to Docker Desktop or Docker Engine.
 
 ```bash
 cd ai-node-manager
-npm install        # frontend deps only
+npm install        # frontend dependencies only
 npm run build      # build frontend into web/dist
-npm start          # start admin UI + gateway, open http://127.0.0.1:8789
+npm start          # start admin UI and gateway at http://127.0.0.1:8789
 ```
 
 Tests:
 
 ```bash
-npm test           # URL assembly regression, 143 assertions, no network
-npm run smoke      # 17 end-to-end checks, no real API key needed (server must be running)
+npm test           # URL assembly regression: 143 assertions, no network access
+npm run smoke      # 17 end-to-end checks; no real API key required (server must be running)
 ```
 
 ### Desktop build
@@ -58,45 +58,64 @@ npm run dist       # produces release/Nexus-Setup-<version>.exe (installer)
                    #     release/Nexus-Portable-<version>.exe (portable single file)
 ```
 
-Double-click and go — no Node preinstalled, no browser needed. The desktop build shares the database, keys, and settings under `%APPDATA%\ai-node-manager` with the source build. See [docs/desktop.md](docs/desktop.md) for process details and troubleshooting.
+The desktop build runs on double-click, with a built-in window and system tray and no need for a preinstalled Node runtime. It shares the database, keys, and settings under `%APPDATA%\ai-node-manager` with the source build. See [docs/desktop.md](docs/desktop.md) for the process model and troubleshooting.
 
 ![Desktop](docs/screenshots/08-desktop.png)
 
-## Workflow
+## Usage workflow
 
-1. **Pick a node.** The Nodes page lists two kinds: the Windows host (always present) and Docker containers (auto-managed on keyword match, or registered manually).
-2. **Attach a CLI.** In the node detail, install anything missing, then click "Attach to gateway". Claude Code config goes to `~/.claude/settings.json`, plus a standalone `CLAUDE_CODE_AUTO_MODE_SERVER=0` block that disables the auto-mode server check that fails behind a gateway; Codex / Kimi get their own `config.toml`, with the original backed up first.
-3. **Pick models.** Each provider card has a default model; to give one node a different model from the same provider, set it in the node detail under that CLI. Priority: node override > provider default > first alias. Re-attach that CLI once to apply.
-4. **Use it.** Run `claude` / `codex` / `kimi` inside the container, or open a new PowerShell window on the host. Requests flow through the gateway automatically.
-5. **Go live.** Enter a real API key on the Providers page; the gateway routes to providers with real keys first, and re-attaching pins model names to what that upstream actually recognizes.
+1. **Select a node.** The Nodes page lists two kinds: the Windows host (the machine running the app) and Docker containers (auto-managed by keyword match or registered manually).
+2. **Attach a CLI.** In the node detail view, install any missing CLI, then click "Attach to gateway". Claude Code configuration goes to `~/.claude/settings.json`, plus a standalone `CLAUDE_CODE_AUTO_MODE_SERVER=0` block that disables the auto-mode server check that fails behind a gateway; Codex and Kimi get their own `config.toml`, with the original backed up first.
+3. **Select models.** Each provider card has a default model; to give one node a different model from the same provider, set it in the node detail under that CLI. Priority: node override > provider default > first alias. Re-attach that CLI once to apply.
+4. **Run the CLIs.** Run `claude` / `codex` / `kimi` inside the container, or open a new PowerShell window on the host. Requests flow through the gateway automatically.
+5. **Switch to real upstreams.** Enter a real API key on the Providers page; the gateway routes to providers with real keys first, and re-attaching maps model names to what that upstream actually recognizes.
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                  Nexus (admin UI :8789)                       │
-│   Overview / Nodes / Providers / Gateway / Usage / Settings   │
-│   REST + SSE ──► app services (Discovery / CLI / Config/Usage)│
-└───────────────┬──────────────────────────────┬───────────────┘
-                │ Docker Engine API            │ control (hot reload)
-                │ (npipe / unix / tcp)         ▼
-┌───────────────▼──────────────┐      ┌────────────────────────┐
-│  Node Layer                   │      │ AI Gateway (:8899)      │
-│  · Windows host (PowerShell)  │      │ /anthropic              │
-│  · Docker containers A/B/C    ├─────►│ /openai/v1              │
-│    AI CLIs (docker exec)      │ HTTP │ /codex/v1               │
-└──────────────────────────────┘      │ virtual→real key inject │
-                                      │ SSE passthrough + meter │
-                                      └───────────┬────────────┘
-                                                  ▼
-                                    Anthropic / OpenAI / Kimi / GLM / DeepSeek
+```mermaid
+flowchart TB
+    subgraph ADMIN["Nexus admin plane - :8789"]
+        UI["Overview / Nodes / Providers / Gateway / Usage / Settings"]
+        SVC["Application services: Discovery / CLI / Config / Usage"]
+        UI -->|"REST + SSE"| SVC
+    end
+
+    subgraph NODE["Node layer"]
+        HOST["Windows host (PowerShell)"]
+        CTR["Docker containers A / B / C<br/>AI CLIs (docker exec)"]
+    end
+
+    subgraph GATEWAY["AI gateway - :8899"]
+        EP["/anthropic · /openai/v1 · /codex/v1"]
+        INJ["virtual key -> real key injection"]
+        MET["SSE passthrough + token metering"]
+        EP --> INJ --> MET
+    end
+
+    UP["Upstream model services<br/>Anthropic / OpenAI / Kimi / GLM / DeepSeek"]
+
+    SVC -->|"Docker Engine API (npipe / unix / tcp)"| HOST
+    SVC -->|"Docker Engine API"| CTR
+    SVC -.->|"control / hot reload"| EP
+    HOST -->|"HTTP"| EP
+    CTR -->|"HTTP"| EP
+    MET --> UP
+
+    classDef admin fill:#e8f0fe,stroke:#4285f4,color:#111
+    classDef node fill:#e6f4ea,stroke:#34a853,color:#111
+    classDef gw fill:#fef7e0,stroke:#f9ab00,color:#111
+    classDef up fill:#fce8e6,stroke:#ea4335,color:#111
+    class UI,SVC admin
+    class HOST,CTR node
+    class EP,INJ,MET gw
+    class UP up
 ```
 
-The admin UI binds to `127.0.0.1` only; the gateway binds `0.0.0.0` so containers can reach it, authenticated by virtual keys.
+The admin UI binds to `127.0.0.1` only. The gateway binds to `0.0.0.0` so containers can reach it and authenticates requests with virtual keys.
 
 ## Built-in providers
 
-Addresses, endpoints, and model lists ship built in. Providers whose single key drives both OpenAI-compatible and Anthropic-compatible paths get one row; plans with separate keys get their own.
+Addresses, endpoints, and model lists are built in; adding a provider requires only selecting it. Providers whose single key drives both OpenAI-compatible and Anthropic-compatible paths share one row; plans with separate keys use separate rows.
 
 | Provider | Endpoints | Key | Built-in models |
 | --- | --- | --- | --- |
@@ -111,12 +130,12 @@ Addresses, endpoints, and model lists ship built in. Providers whose single key 
 | GLM open platform | OpenAI | general | `glm-5.1`, `glm-4.6`, `glm-4.5-air` |
 | GLM Coding Plan | Anthropic | plan-only | same as GLM, endpoint `/api/anthropic` |
 
-A few things that bite people:
+### Configuration notes
 
-- Rows marked "plan-only" need that plan's key; a pay-as-you-go key gets 401/403. The input field detects the key prefix on the spot, and "Test connection" translates upstream error codes into which plan the key belongs to, with a one-click fix.
-- Qianfan is the only provider with three product lines, three keys, and three URL shapes. The OpenAI-compatible paths have no `/v1`; the Anthropic-compatible paths do.
-- Domestic Anthropic endpoints accept both auth styles (`x-api-key` and `Authorization: Bearer`); the gateway sends both.
-- USD pricing (Anthropic / OpenAI) converts to CNY at the rate in Settings; models without published prices cost 0 and show "unpriced".
+- Rows marked "plan-only" require that plan's key; a pay-as-you-go key returns 401/403. The input field detects the key type from its prefix, and "Test connection" converts upstream error codes into a specific plan suggestion with a one-click fix.
+- Qianfan is the only provider with three product lines, three key types, and three endpoint formats. OpenAI-compatible paths omit `/v1`; Anthropic-compatible paths include it. The two must not be mixed.
+- Domestic providers' Anthropic endpoints accept both authentication styles (`x-api-key` and `Authorization: Bearer`); the gateway sends both.
+- USD pricing (Anthropic / OpenAI) converts to CNY at the configured rate in Settings; models without published prices are recorded as 0 and shown as "unpriced".
 
 ## Configuration
 
@@ -135,26 +154,26 @@ A few things that bite people:
 | `theme` / `language` | system / zh | UI theme and language (nav and page titles localize) |
 | `launchAtStartup` / `startMinimized` | false | desktop build: autostart, start minimized |
 
-The Settings page also offers encrypted backup / restore (database + settings + keys) and an activity log viewer with export.
+The Settings page also provides encrypted backup and restore (database, settings, and keys) and an activity log viewer with export.
 
 ## Security and limits
 
-- The admin UI has no auth but binds to `127.0.0.1` only; the gateway must be reachable from containers and authenticates via virtual keys. Do not expose 8899 to the internet.
-- Gateway logs record container name, model, tokens, and cost — never request bodies or raw keys.
-- Only three terminal CLIs are managed today: Claude Code, Codex CLI, Kimi Code CLI. ZCode is a desktop IDE and DeepSeek Harness a local web UI; both are out of scope.
-- Metering reads upstream `usage` fields first and estimates from character counts when missing; costs are indicative, not billing.
-- Not implemented (roadmap): remote nodes (Node Agent + WebSocket tunnel), native OS Keychain, multi-user RBAC, cross-protocol translation.
+- The admin UI has no authentication but binds to `127.0.0.1` only. The gateway must be reachable from containers and authenticates requests with virtual keys. Do not expose port 8899 to the public internet.
+- Gateway logs record container name, model, tokens, and cost; they never record request bodies or raw keys.
+- Currently, only three terminal CLIs are managed: Claude Code, Codex CLI, Kimi Code CLI. ZCode is a desktop IDE and DeepSeek Harness a local web UI; both are out of scope.
+- Metering reads upstream `usage` fields first and estimates from character counts when they are missing; costs are indicative rather than authoritative for billing.
+- Not yet implemented (roadmap): remote nodes (Node Agent + WebSocket tunnel), native OS Keychain, multi-user RBAC, cross-protocol translation.
 
 ## Docs
 
-Each document is available in English and Chinese (switch via the link on its title line):
+Each document is available in English and Chinese (switch using the link on its title line):
 
-- [docs/implementation.en.md](docs/implementation.en.md) ([中文](docs/implementation.md)) — gateway routing, upstream selection, CLI install details, tech choices
-- [docs/design.en.md](docs/design.en.md) ([中文](docs/design.md)) — original technical design
-- [docs/operations.en.md](docs/operations.en.md) ([中文](docs/operations.md)) — deployment, monitoring, backup, rollback
-- [docs/testing.en.md](docs/testing.en.md) ([中文](docs/testing.md)) — test strategy and quality gates
-- [docs/desktop.en.md](docs/desktop.en.md) ([中文](docs/desktop.md)) — desktop packaging and troubleshooting
-- [docs/release.en.md](docs/release.en.md) ([中文](docs/release.md)) — one-click tag, build, and publish to GitHub Release
+- [docs/implementation.en.md](docs/implementation.en.md) ([中文](docs/implementation.md)): gateway routing, upstream selection, CLI install details, and tech choices
+- [docs/design.en.md](docs/design.en.md) ([中文](docs/design.md)): original technical design
+- [docs/operations.en.md](docs/operations.en.md) ([中文](docs/operations.md)): deployment, monitoring, backup, and rollback
+- [docs/testing.en.md](docs/testing.en.md) ([中文](docs/testing.md)): test strategy and quality gates
+- [docs/desktop.en.md](docs/desktop.en.md) ([中文](docs/desktop.md)): desktop packaging and troubleshooting
+- [docs/release.en.md](docs/release.en.md) ([中文](docs/release.md)): one-click tag, build, and publish to GitHub Release
 
 ## License
 
