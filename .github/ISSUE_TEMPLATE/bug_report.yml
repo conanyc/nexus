@@ -1,0 +1,76 @@
+name: Bug 报告
+description: 报告一个可复现的问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题。请尽量提供可复现的信息，便于定位。
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 发生了什么，预期结果是什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 按顺序描述如何触发这个问题
+      placeholder: |
+        1. 进入「节点」页
+        2. 对某容器点击「接入网关」
+        3. 出现 xxx 错误
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: 粘贴相关日志或错误信息
+      render: shell
+
+  - type: input
+    id: version
+    attributes:
+      label: Nexus 版本
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js 版本
+      placeholder: "v22.18.0"
+
+  - type: input
+    id: docker-version
+    attributes:
+      label: Docker 版本
+      placeholder: "Docker Desktop 4.46 / Engine 28.4.0"
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认事项
+      options:
+        - label: 已移除日志中的真实 API Key、虚拟 Key 与私有容器名
+          required: true
