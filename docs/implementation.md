@@ -13,6 +13,7 @@
 
 - `/anthropic/v1/messages` → `${endpoint}/v1/messages`
 - `/openai/v1/chat/completions`、`/codex/v1/responses` 同理
+- `/workbuddy/v1/chat/completions`、`/workbuddy/v1/responses` 供 WorkBuddy 自定义模型使用，分别映射到 openai 与 codex 协议（详见 9.1）
 
 端点地址已含版本段（`/v1`、`/v2`、`/v1beta`）时按实际匹配到的长度去重，不会拼出 `/v2/v1/...` 这类重复段。根路径 `/v1/*` 也可用，按路径推断协议。`npm test` 里有 143 条 URL 拼装断言盯着这条逻辑，改路径规则会立刻红。
 
@@ -61,6 +62,22 @@
 - **Kimi Code CLI**：官方已归档 PyPI 上的 `kimi-cli`（summary 明写 no longer maintained，且要求 Python ≥ 3.12，基础镜像的 3.10 装不上）。现役版本是单二进制分发：`curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash`，装到 `~/.kimi-code/bin`，不需要容器内有 Node 或 Python。它不读 `OPENAI_BASE_URL` 之类的环境变量，只能写 `~/.kimi-code/config.toml`（`type = "openai"` + `base_url` + `api_key`），所以配置写进该文件。
 
 Claude Code 接入时只写 `~/.claude/settings.json`，会清掉用户原有的其它厂商鉴权键（如 `ANTHROPIC_AUTH_TOKEN`）。Codex / Kimi 在容器里写各自的 `config.toml` 并在 shell 标记区块注入变量；在 Windows 本机只写 `%USERPROFILE%\.codex\config.toml` / `%USERPROFILE%\.kimi-code\config.toml`。原文件自动备份，移除配置时原样还原。
+
+### 9.1 WorkBuddy 自定义模型（仅 Windows 本机）
+
+WorkBuddy 的模型配置不是「一条 base + 一个 Key」，而是 `~/.workbuddy/models.json` 里每个模型各自带 `url` 与 `apiKey`；桌面端与 `codebuddy` CLI 共用这份文件，并监听变更自动重载。因此纳管方式与三个 CLI 不同：
+
+- 探测对象是该文件（存在即可纳管）；工具目录里标记 `scope: local`，容器探测与容器配置路径直接拒绝该工具，避免写出注定无效的配置。
+- 每条入口按 `url` 尾部识别协议：`/chat/completions` → OpenAI、`/responses` → Responses、`/messages` → Anthropic。前两者导入为提供商（按 base 与已有卡片匹配，匹配不上则新建，Key 加密落库；已有 Key 的卡片保留网关侧 Key），并补 `id → id` 别名；Anthropic 直连条目不在本版纳管范围内，原样保留并回报原因。
+- 条目改写为 `http://127.0.0.1:8899/workbuddy/v1` + 虚拟 Key，其余字段（`name`、`vendor`、`supportsToolCall`、`maxInputTokens`、`reasoning` 等）原样保留；文件形态（裸数组或 `{models, availableModels}`）与顶层未知字段一并保留。原文件备份 `models.json.bak.anm`，移除配置即还原。
+- 网关新增 `/workbuddy` 前缀，使 WorkBuddy 的调用在用量里单独归因为 `workbuddy`，不与 `/openai` 上的 Kimi 混淆。
+- `models.json` 没有注释语法，所有权标记改用虚拟 Key `nm_localwin`：探测据此判断「已接网关」，写盘前据此避免把我们自己的配置备份成「原文件」。
+- 配置里含明文真实 Key，探测返回给管理面的原文会把非虚拟 Key 掩码为 `sk-…abcd`，真实 Key 只在服务端使用。
+- 项目级配置一并纳管。客户端打开工程时还会读该工程的 models.json，并在 `SmartMerge` 下用同 `id` 模型覆盖用户级，因此只改用户级会漏掉真实 Key。工程清单取自 WorkBuddy 自己的 `~/.workbuddy/workbuddy.db`（表 `workspaces(path, last_opened_at)`）：该表是唯一可靠的机器级列表，`~/.workbuddy/projects/<slug>` 的目录名有损，无法反推真实路径。数据库以只读句柄打开；WAL 被客户端占用时退化为把 `db`/`-wal`/`-shm` 复制到临时目录再读，全程不写该库。
+- 每个工程探测 `.workbuddy/models.json` 与 `.codebuddy/models.json` 两处：客户端由产品配置（`dataLayout.configDir.projectDirName`）决定目录名，WorkBuddy 为 `.workbuddy`，原生 CodeBuddy 发行版为 `.codebuddy`，以实际存在者为准，两者都在则都纳管。
+- 项目级文件由 Node 直接读写（绝对路径，不经过命令行通道），备份落在 Nexus 数据目录 `backups/workbuddy/<sha1>.json` 并按路径自描述，因此不会在用户仓库里留下 `.bak.anm`；移除配置时用户级与项目级一并逐字节还原。重复写入不覆盖已有备份，识别出备份本身是我们写出的内容时会清掉。
+- 探测结果新增 `workbuddyProjects`（工程根、目录名、文件路径、条目数、已纳管数、脱敏原文），卡片按工程逐条展示；只有项目级文件、没有用户级文件时，卡片仍视为「已发现」，可直接接入。
+- Windows 本机通道补了两处：配置读取改为 base64 读取文件字节（避免中文被 OEM 代码页破坏）；命令前置 `$ProgressPreference='SilentlyContinue'` 与 UTF-8 输出编码（避免进度记录 CLIXML 混入配置内容）。
 
 ## 10. 依赖自动补齐
 

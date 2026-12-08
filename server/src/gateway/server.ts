@@ -2,7 +2,7 @@
  * AI Gateway Proxy — proxy plane (design doc chapter 3)
  *
  * Responsibilities:
- *  1. Multi-protocol endpoints: /anthropic, /openai/v1, /codex/v1
+ *  1. Multi-protocol endpoints: /anthropic, /openai/v1, /codex/v1, /workbuddy/v1
  *  2. Virtual Key auth: the CLI inside the container only holds nm_xxxxxxxx; the gateway identifies the source container
  *  3. Real Key injection: replace the auth header before forwarding, so Keys can be swapped with zero changes on the container side
  *  4. Stream passthrough + Token metering + cost accounting
@@ -21,6 +21,7 @@ import { explainUpstreamAuthError, upstreamErrorCode } from '../core/upstream-hi
 import { costOf, UsageMeter, estimateTokens } from './meter.ts';
 import { isDown, markFailure, markSuccess } from './health.ts';
 import { targetUrl } from './url.ts';
+import { resolveRoute } from './routes.ts';
 import type { EndpointProtocol, ModelProvider, Protocol, ProviderEndpoint } from '../domain/types.ts';
 
 interface Pricing {
@@ -79,24 +80,6 @@ export interface GatewayRequestLog {
 }
 
 const MAX_BODY = 32 * 1024 * 1024;
-
-function resolveRoute(pathname: string): { protocol: Protocol; upstreamPath: string; cli: string } | null {
-  if (pathname === '/health') return null;
-  if (pathname.startsWith('/anthropic')) {
-    return { protocol: 'anthropic', upstreamPath: pathname.slice('/anthropic'.length) || '/v1/messages', cli: 'claude' };
-  }
-  if (pathname.startsWith('/openai')) {
-    return { protocol: 'openai', upstreamPath: pathname.slice('/openai'.length) || '/v1/chat/completions', cli: 'openai' };
-  }
-  if (pathname.startsWith('/codex')) {
-    return { protocol: 'codex', upstreamPath: pathname.slice('/codex'.length) || '/v1/responses', cli: 'codex' };
-  }
-  // Root path compatibility: CLI points base_url directly at the gateway root
-  if (pathname.startsWith('/v1/messages')) return { protocol: 'anthropic', upstreamPath: pathname, cli: 'claude' };
-  if (pathname.startsWith('/v1/responses')) return { protocol: 'codex', upstreamPath: pathname, cli: 'codex' };
-  if (pathname.startsWith('/v1/')) return { protocol: 'openai', upstreamPath: pathname, cli: 'openai' };
-  return null;
-}
 
 /** Protocol name shown to users; use it in errors instead of the internal enum value */
 const PROTOCOL_LABEL: Record<EndpointProtocol, string> = {
@@ -190,6 +173,12 @@ export class GatewayService {
           note: 'OpenAI Chat Completions 兼容',
         },
         {
+          protocol: 'openai' as Protocol,
+          path: `http://${s.publicHost}:${p}/workbuddy/v1`,
+          cli: 'WorkBuddy 自定义模型 · ~/.workbuddy/models.json',
+          note: '逐条改写 models.json 的 url 与 Key，按模型计量',
+        },
+        {
           protocol: 'codex' as Protocol,
           path: `http://${s.publicHost}:${p}/codex/v1`,
           cli: 'Codex CLI · ~/.codex/config.toml',
@@ -265,7 +254,7 @@ export class GatewayService {
       this.json(res, 404, {
         error: {
           type: 'not_found',
-          message: `未知端点 ${url.pathname}。可用：/anthropic、/openai/v1、/codex/v1`,
+          message: `未知端点 ${url.pathname}。可用：/anthropic、/openai/v1、/codex/v1、/workbuddy/v1`,
         },
       });
       return;
@@ -322,6 +311,9 @@ export class GatewayService {
     const startedAt = Date.now();
     const inputText = inputTextOf(route.protocol, body);
     const fallbackInput = estimateTokens(inputText);
+    // WorkBuddy shares the node with other clients, so its dedicated route wins over the node's primary CLI;
+    // otherwise a host whose primary CLI is Claude would book every WorkBuddy call as Claude usage.
+    const cliTool = route.cli === 'workbuddy' ? 'workbuddy' : container.cliTool ?? route.cli;
 
     // Rewrite model uniformly: alias → real model
     if (body && realModel && body.model !== realModel) body.model = realModel;
@@ -345,7 +337,7 @@ export class GatewayService {
         containerId: container.id,
         containerName: container.name,
         virtualKey: key,
-        cliTool: container.cliTool ?? route.cli,
+        cliTool,
         model: info.model || realModel || requestedModel || 'unknown',
         providerId: provider.id,
         endpoint: url.pathname,
@@ -361,7 +353,7 @@ export class GatewayService {
         id: `req_${startedAt.toString(36)}`,
         ts: new Date().toISOString(),
         containerName: container.name,
-        cliTool: container.cliTool ?? route.cli,
+        cliTool,
         protocol: route.protocol,
         model: info.model || realModel || requestedModel || 'unknown',
         provider: provider.name,

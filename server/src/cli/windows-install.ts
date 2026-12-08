@@ -12,6 +12,7 @@ import { containersRepo } from '../store/containers.repo.ts';
 export async function installWindowsCli(nodeId: string, toolId: string): Promise<Job> {
   const tool = getTool(toolId);
   if (!tool) throw new Error(`未知 CLI：${toolId}`);
+  if (tool.installable === false) throw new Error(`${tool.name} 随自身安装包提供，Nexus 只纳管它的自定义模型配置`);
   const node = containersRepo.get(nodeId);
   if (!node) throw new Error('本机节点不存在');
 

@@ -311,6 +311,26 @@ export const providersStore = {
     return all.find((p) => p.hasKey && !p.simulated) ?? all.find((p) => p.simulated) ?? all[0] ?? null;
   },
 
+  /**
+   * Match an external config's base URL against existing providers (used when importing WorkBuddy custom models).
+   * Several candidates are accepted so `…/v1` and `…` resolve to the same card; trailing slashes are ignored.
+   */
+  findByBaseUrl(candidates: string[]): ModelProvider | null {
+    const norm = (u: string) => u.trim().replace(/\/+$/, '').toLowerCase();
+    const targets = new Set(candidates.map(norm).filter(Boolean));
+    if (!targets.size) return null;
+    const all = this.list();
+    for (const p of all) {
+      for (const e of p.endpoints) {
+        if (targets.has(norm(e.baseUrl))) return p;
+      }
+    }
+    for (const p of all) {
+      if (targets.has(norm(p.baseUrl))) return p;
+    }
+    return null;
+  },
+
   /** Seed built-in providers on first startup (all mock upstreams, auto-switch once a real Key is configured) */
   seed(): void {
     const count = (db.prepare('SELECT COUNT(*) AS c FROM providers').get() as { c: number }).c;

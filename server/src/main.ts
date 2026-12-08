@@ -49,7 +49,7 @@ line('  Nexus · AI CLI 节点中枢');
 line('  ────────────────────────────────────────────────────────────');
 line(`  管理面    http://127.0.0.1:${settings.apiPort}`);
 line(`  网关      http://${settings.publicHost}:${settings.gatewayPort}  (绑定 ${settings.gatewayBind})`);
-line(`            /anthropic  /openai/v1  /codex/v1`);
+line(`            /anthropic  /openai/v1  /codex/v1  /workbuddy/v1`);
 line(`  数据目录  ${paths.root}`);
 line(`  Docker    ${discovery.getNode().host}`);
 line('');

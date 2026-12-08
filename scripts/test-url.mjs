@@ -9,6 +9,18 @@
  * Usage: node scripts/test-url.mjs
  */
 import { joinUrl, upstreamPathFor, targetUrl } from '../server/src/gateway/url.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  clearProjectBackup,
+  dedupeRoots,
+  findProjectConfigs,
+  normalizeProjectRoot,
+  projectConfigCandidates,
+  readProjectBackup,
+  saveProjectBackup,
+} from '../server/src/cli/workbuddy-projects.ts';
 import { explainUpstreamAuthError } from '../server/src/core/upstream-hints.ts';
 import { findPreset } from '../server/src/config/presets.ts';
 import { isLocalWindows, LOCAL_WINDOWS_ID, LOCAL_WINDOWS_KEY } from '../server/src/nodes/local-windows.ts';
@@ -37,6 +49,7 @@ import {
   CLAUDE_AUTO_MODE_OFF,
   claudeAutoModeBlock,
   codexConfig,
+  CONTAINER_TOOLS,
   ENV_TEMPLATES,
   envBlock,
   fileConfigOf,
@@ -48,6 +61,17 @@ import {
   versionAtLeast,
   versionPair,
 } from '../server/src/cli/catalog.ts';
+import {
+  baseUrlVariants,
+  isResponsesEntry,
+  isWorkbuddyManagedEntry,
+  maskWorkbuddyKeys,
+  parseWorkbuddyModels,
+  serializeWorkbuddyModels,
+  splitWorkbuddyEndpoint,
+  workbuddyGatewayUrl,
+} from '../server/src/cli/workbuddy.ts';
+import { resolveRoute } from '../server/src/gateway/routes.ts';
 
 let pass = 0;
 let fail = 0;
@@ -418,6 +442,129 @@ const miniPrices = extractQianfanPrices(miniPricePage);
 eq(miniPrices.size, 1, '只解析文本生成/深度思考章节');
 eq(miniPrices.get('ernie-5.5-flash-preview')?.input, 1, 'rowspan 继承 + 活动价忙时输入 0.001 千 → 1 百万');
 eq(miniPrices.get('ernie-5.5-flash-preview')?.output, 4, '活动价忙时输出 0.004 千 → 4 百万，未被空闲档覆盖');
+
+console.log('WorkBuddy models.json 解析与改写');
+{
+  const arrayDoc = JSON.stringify([
+    {
+      id: 'deepseek-flash',
+      name: 'DeepSeek-V4.1-Flash',
+      vendor: 'DeepSeek',
+      url: 'https://api.deepseek.com/chat/completions',
+      apiKey: 'sk-real-123456',
+      supportsToolCall: true,
+    },
+  ]);
+  const parsedArray = parseWorkbuddyModels(arrayDoc);
+  eq(parsedArray?.shape, 'array', '数组形态识别');
+  eq(parsedArray?.models.length, 1, '读取条目数');
+  eq(parsedArray?.models[0].supportsToolCall, true, '未知字段保留在条目里');
+
+  const objectDoc = JSON.stringify({
+    availableModels: ['gpt-5'],
+    models: [{ id: 'gpt-5', url: 'https://api.openai.com/v1', apiKey: 'sk-a' }],
+  });
+  const parsedObject = parseWorkbuddyModels(objectDoc);
+  eq(parsedObject?.shape, 'object', '对象形态识别');
+  const round = serializeWorkbuddyModels(parsedObject);
+  eq(JSON.parse(round).availableModels[0], 'gpt-5', '序列化保留顶层 availableModels');
+  eq(round.endsWith('\n'), true, '序列化末尾换行');
+  eq(parseWorkbuddyModels('{bad json'), null, '非法 JSON 返回 null');
+  eq(parseWorkbuddyModels(null), null, '空文件返回 null');
+  eq(parseWorkbuddyModels('[]')?.models.length, 0, '空数组可解析');
+
+  eq(
+    JSON.stringify(splitWorkbuddyEndpoint('https://api.deepseek.com/chat/completions')),
+    JSON.stringify({ protocol: 'openai', baseUrl: 'https://api.deepseek.com' }),
+    'DeepSeek 完整端点 → 根 base',
+  );
+  eq(
+    splitWorkbuddyEndpoint('https://api.openai.com/v1/chat/completions')?.baseUrl,
+    'https://api.openai.com/v1',
+    'OpenAI 端点保留 /v1 到 base',
+  );
+  eq(
+    splitWorkbuddyEndpoint('https://qianfan.baidubce.com/v2/chat/completions')?.baseUrl,
+    'https://qianfan.baidubce.com/v2',
+    '千帆 /v2 不被误裁剪',
+  );
+  eq(splitWorkbuddyEndpoint('https://api.openai.com/v1/responses')?.protocol, 'responses', 'Responses 端点识别');
+  eq(splitWorkbuddyEndpoint('https://api.anthropic.com/v1/messages')?.protocol, 'anthropic', 'Anthropic 端点识别');
+  eq(splitWorkbuddyEndpoint('https://x.test/v1')?.baseUrl, 'https://x.test/v1', '只写 base 时原样保留');
+  eq(splitWorkbuddyEndpoint('not-a-url'), null, '非 http(s) 地址返回 null');
+  eq(splitWorkbuddyEndpoint('')?.baseUrl, undefined, '空地址返回 null');
+
+  eq(baseUrlVariants('https://api.openai.com/v1')[1], 'https://api.openai.com', '匹配候选包含去掉版本段的 base');
+  eq(baseUrlVariants('https://qianfan.baidubce.com/v2')[0], 'https://qianfan.baidubce.com/v2', '首个候选始终是原值');
+
+  eq(isResponsesEntry({ api: 'responses' }, 'openai'), true, 'api=responses 识别为 Responses');
+  eq(isResponsesEntry({}, 'responses'), true, 'url 后缀为 responses 时识别为 Responses');
+  eq(isResponsesEntry({}, 'openai'), false, '普通 Chat Completions 不误判');
+
+  const gatewayBase = 'http://127.0.0.1:8899';
+  eq(workbuddyGatewayUrl(`${gatewayBase}/`), `${gatewayBase}/workbuddy/v1`, '网关地址拼接');
+  eq(isWorkbuddyManagedEntry({ url: `${gatewayBase}/workbuddy/v1`, apiKey: 'nm_localwin' }, gatewayBase, 'nm_localwin'), true, '已纳管条目识别');
+  eq(isWorkbuddyManagedEntry({ url: `${gatewayBase}/workbuddy/v1`, apiKey: 'sk-real' }, gatewayBase, 'nm_localwin'), false, 'Key 不匹配不算已纳管');
+
+  const masked = maskWorkbuddyKeys(arrayDoc);
+  eq(masked.includes('sk-real-123456'), false, '真实 Key 不回传前端');
+  eq(masked.includes('sk-…3456'), true, '真实 Key 仅保留可辨识片段');
+  eq(maskWorkbuddyKeys('not json'), 'not json', '无法解析时原样返回');
+}
+
+console.log('WorkBuddy 网关路由');
+eq(resolveRoute('/workbuddy/v1/chat/completions')?.protocol, 'openai', '/workbuddy chat 走 openai');
+eq(resolveRoute('/workbuddy/v1/chat/completions')?.upstreamPath, '/v1/chat/completions', '/workbuddy chat 上游路径');
+eq(resolveRoute('/workbuddy/v1/chat/completions')?.cli, 'workbuddy', '/workbuddy 归属 workbuddy');
+eq(resolveRoute('/workbuddy/v1/responses')?.protocol, 'codex', '/workbuddy responses 走 codex');
+eq(resolveRoute('/workbuddy/v1/responses')?.upstreamPath, '/v1/responses', '/workbuddy responses 上游路径');
+eq(resolveRoute('/workbuddy/v1')?.upstreamPath, '/v1/chat/completions', '只写到 /v1 时默认 chat');
+eq(resolveRoute('/workbuddy')?.upstreamPath, '/v1/chat/completions', '只写到前缀时默认 chat');
+eq(resolveRoute('/openai/v1/chat/completions')?.cli, 'openai', '原有 openai 路由不受影响');
+eq(resolveRoute('/anthropic/v1/messages')?.cli, 'claude', '原有 anthropic 路由不受影响');
+eq(resolveRoute('/health'), null, 'health 不是代理路由');
+
+console.log('WorkBuddy 工具元数据');
+eq(getTool('workbuddy')?.scope, 'local', 'WorkBuddy 仅本机');
+eq(getTool('workbuddy')?.installable, false, 'WorkBuddy 不支持一键安装');
+eq(getTool('workbuddy')?.configPath, '~/.workbuddy/models.json', '配置路径指向 models.json');
+eq(CONTAINER_TOOLS.some((t) => t.id === 'workbuddy'), false, '容器探测不包含 WorkBuddy');
+eq(WINDOWS_PROBE_SCRIPT.includes('ANM|workbuddy|'), true, 'Windows 探测脚本报告 WorkBuddy 配置');
+
+console.log('WorkBuddy 项目级配置');
+eq(normalizeProjectRoot('D:\\work\\demo\\'), 'D:\\work\\demo', '去掉尾部反斜杠');
+eq(normalizeProjectRoot('D:/work/demo//'), 'D:/work/demo', '去掉尾部重复斜杠');
+eq(normalizeProjectRoot('D:\\'), 'D:\\', '盘符根目录保留分隔符');
+eq(normalizeProjectRoot('   '), '', '空白路径归一化为空');
+
+const candidates = projectConfigCandidates('D:/work/demo');
+eq(candidates.length, 2, '每个项目探测两个候选目录');
+eq(candidates[0].dirName, '.workbuddy', '.workbuddy 优先');
+eq(candidates[0].file, path.join('D:/work/demo', '.workbuddy', 'models.json'), '候选路径拼接');
+eq(candidates[1].dirName, '.codebuddy', '兼容 .codebuddy 目录');
+eq(projectConfigCandidates('').length, 0, '空路径没有候选');
+
+eq(dedupeRoots(['D:\\a', ' d:/A/ ', 'D:\\b']).length, 2, '大小写与尾部斜杠去重');
+eq(dedupeRoots(['', '   ']).length, 0, '空路径不参与去重');
+
+const projectTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'anm-wbproj-'));
+try {
+  fs.mkdirSync(path.join(projectTmp, '.workbuddy'), { recursive: true });
+  fs.writeFileSync(path.join(projectTmp, '.workbuddy', 'models.json'), '[]\n', 'utf8');
+  const found = findProjectConfigs([projectTmp, `${projectTmp}${path.sep}`, path.join(projectTmp, 'nope')]);
+  eq(found.length, 1, '只收实际存在的项目级文件');
+  eq(found[0].dirName, '.workbuddy', '记录命中的目录名');
+  eq(fs.existsSync(found[0].file), true, '文件路径可直接读取');
+
+  // Backup lives outside the project (Nexus data dir), so taking a project over leaves no artifact in the repo
+  process.env.ANM_DATA_DIR = path.join(projectTmp, 'data');
+  saveProjectBackup(found[0].file, '{"models":[]}');
+  eq(readProjectBackup(found[0].file)?.content, '{"models":[]}', '项目级原文件可备份并读回');
+  clearProjectBackup(found[0].file);
+  eq(readProjectBackup(found[0].file), null, '备份可清除');
+} finally {
+  fs.rmSync(projectTmp, { recursive: true, force: true });
+}
 
 console.log(`\n${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

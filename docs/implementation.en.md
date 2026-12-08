@@ -13,6 +13,7 @@ The endpoint prefix determines the protocol and the upstream path rewrite rule:
 
 - `/anthropic/v1/messages` → `${endpoint}/v1/messages`
 - Same for `/openai/v1/chat/completions` and `/codex/v1/responses`
+- `/workbuddy/v1/chat/completions` and `/workbuddy/v1/responses` serve WorkBuddy custom models and map to the openai and codex protocols respectively (see 9.1)
 
 When the endpoint address already contains a version segment (`/v1`, `/v2`, `/v1beta`), duplicates are removed by the actually matched length, so no duplicated segment like `/v2/v1/...` is produced. The root path `/v1/*` also works, with the protocol inferred from the path. `npm test` contains 143 URL-assembly assertions guarding this logic; changing the path rules will fail them immediately.
 
@@ -61,6 +62,22 @@ The three CLIs are installed differently:
 - **Kimi Code CLI**: the official `kimi-cli` on PyPI has been archived (the summary explicitly states "no longer maintained", and it requires Python ≥ 3.12, which cannot be installed on the base image's 3.10). The current version is distributed as a single binary: `curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash`, installed to `~/.kimi-code/bin`, requiring neither Node nor Python in the container. It does not read environment variables such as `OPENAI_BASE_URL`; configuration can only be written to `~/.kimi-code/config.toml` (`type = "openai"` + `base_url` + `api_key`), so config is written to that file.
 
 When integrating Claude Code, only `~/.claude/settings.json` is written, which clears the user's existing auth keys for other vendors (such as `ANTHROPIC_AUTH_TOKEN`). Codex / Kimi write their respective `config.toml` in the container and inject variables in shell marker blocks; on the local Windows machine only `%USERPROFILE%\.codex\config.toml` / `%USERPROFILE%\.kimi-code\config.toml` are written. Original files are backed up automatically and restored as-is when the configuration is removed.
+
+### 9.1 WorkBuddy Custom Models (Windows Host Only)
+
+WorkBuddy does not use a single base URL and key: `~/.workbuddy/models.json` holds one `url` and `apiKey` per model, shared by the desktop app and the `codebuddy` CLI, which watches the file and reloads it on change. Taking it over therefore differs from the three CLIs:
+
+- The file itself is the probe target (its presence makes the client manageable). The tool is marked `scope: local`; container probe and container config paths reject it outright so no config that can never work is written.
+- Each entry's protocol is derived from the tail of `url`: `/chat/completions` → OpenAI, `/responses` → Responses, `/messages` → Anthropic. The first two are imported as providers (matched against existing cards by base; created if absent; key encrypted at rest, and a card that already has a key keeps the gateway-side key), with an `id → id` alias. Anthropic-native entries are out of scope for this version: they are left untouched and reported with the reason.
+- Entries are rewritten to `http://127.0.0.1:8899/workbuddy/v1` plus the virtual key; every other field (`name`, `vendor`, `supportsToolCall`, `maxInputTokens`, `reasoning`, …) is preserved, as are the document shape (bare array or `{models, availableModels}`) and unknown top-level fields. The original is backed up as `models.json.bak.anm` and restored when the config is removed.
+- A `/workbuddy` prefix was added to the gateway so these calls are attributed to `workbuddy` in usage instead of being mixed with Kimi on `/openai`.
+- `models.json` has no comment syntax, so the virtual key `nm_localwin` doubles as the ownership marker: probes use it to report "attached", and writes use it to avoid backing up our own config as the "original".
+- The file contains plaintext real keys, so the raw config returned to the admin plane masks every non-virtual key as `sk-…abcd`; real keys stay server-side.
+- Project-level config is taken over as well. When a project is open, the client also reads that project's models.json and, under `SmartMerge`, lets same-`id` entries override the user list — so touching only the user file would leave real keys behind. The project list comes from WorkBuddy's own `~/.workbuddy/workbuddy.db` (`workspaces(path, last_opened_at)`): that table is the only reliable machine-wide list, while `~/.workbuddy/projects/<slug>` folder names are lossy and cannot be mapped back to real paths. The database is opened read-only; when the client's WAL lock refuses that, the `db`/`-wal`/`-shm` files are copied to a temp directory and read there. The registry is never written.
+- Each project is probed for `.workbuddy/models.json` and `.codebuddy/models.json`: the client derives the directory name from its product config (`dataLayout.configDir.projectDirName`) — `.workbuddy` for WorkBuddy, `.codebuddy` for native CodeBuddy builds — so whichever exists is used, and both are taken over when both exist.
+- Project files are read and written by Node directly (absolute paths, no shell channel), and their backups live under the Nexus data directory at `backups/workbuddy/<sha1>.json`, self-describing the original path, so no `.bak.anm` artifact lands in the user's repository; removing the config restores user-level and project-level files byte for byte. Re-running does not overwrite an existing backup, and a backup that turns out to be our own output is discarded.
+- The probe result gained `workbuddyProjects` (root, directory name, file path, entry count, managed count, masked content) and the card lists every project. With project files but no user-level file the card still counts as found, so it can be attached directly.
+- Two Windows-host fixes were required: config reads now fetch file bytes as base64 (Chinese text was being mangled by the OEM code page), and a progress-preference / UTF-8 output prologue is prepended (progress records were leaking CLIXML into config content).
 
 ## 10. Automatic Dependency Provisioning
 

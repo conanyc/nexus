@@ -76,10 +76,34 @@ export const CLI_TOOLS: AICLITool[] = [
     verifyCommand: 'kimi --version',
     docsUrl: 'https://github.com/MoonshotAI/kimi-code',
   },
+  {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    // Not an executable we probe: this tool's probe line reports the custom model config file,
+    // because what Nexus manages here is ~/.workbuddy/models.json rather than a binary.
+    bin: 'workbuddy',
+    protocol: 'openai',
+    install: { manager: 'script', pkg: '', command: '' },
+    scope: 'local',
+    installable: false,
+    perEntryModel: true,
+    configType: 'file',
+    configPath: '~/.workbuddy/models.json',
+    requiresRuntime: 'none',
+    docsUrl: 'https://www.workbuddy.cn/docs/workbuddy/Overview',
+  },
 ];
+
+/** Tools available inside containers; local-only clients (WorkBuddy) are excluded from container probe/config */
+export const CONTAINER_TOOLS: AICLITool[] = CLI_TOOLS.filter((t) => t.scope !== 'local');
 
 export function getTool(id: string): AICLITool | undefined {
   return CLI_TOOLS.find((t) => t.id === id);
+}
+
+/** Guard used by container routes: refuse a local-only client instead of writing a config that can never work */
+export function isLocalOnlyTool(id: string): boolean {
+  return getTool(id)?.scope === 'local';
 }
 
 /** Environment variable templates to inject for each tool ({base}/{key}/{model} are replaced by the service layer) */

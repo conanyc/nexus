@@ -401,6 +401,9 @@ export function createApiServer(): http.Server {
             if (!tool) return json(res, 404, { error: `未知 CLI：${toolId}` });
 
             if (action === 'install' && method === 'POST') {
+              if (tool.installable === false) {
+                return json(res, 400, { error: `${tool.name} 随自身安装包提供，Nexus 不支持一键安装` });
+              }
               const job = await installCli(id, toolId);
               return json(res, 202, job);
             }

@@ -8,13 +8,14 @@ import { containersRepo, virtualKeyFor } from '../store/containers.repo.ts';
 import { emit, logActivity } from '../core/events.ts';
 import { loadSettings } from '../core/config.ts';
 import {
-  CLI_TOOLS,
+  CONTAINER_TOOLS,
   ENV_TEMPLATES,
   PROBE_SCRIPT,
   claudeAutoModeBlock,
   envBlock,
   fileConfigOf,
   getTool,
+  isLocalOnlyTool,
   mergeClaudeSettings,
   npmPlatformArgs,
   parseProbe,
@@ -178,7 +179,8 @@ export const cliService = {
     }
 
     const tools: ProbeAllResult['tools'] = [];
-    for (const tool of CLI_TOOLS) {
+    // Local-only clients (WorkBuddy) are excluded: they have no container presence
+    for (const tool of CONTAINER_TOOLS) {
       const configRaw = await readToolConfig(containerId, tool.id);
       tools.push({ tool: tool.id, result: parseProbe(tool, probeRes.output, configRaw, base) });
     }
@@ -211,6 +213,7 @@ export const cliService = {
   /** Write the environment block (idempotent) + the tool's own config file */
   async configure(containerId: string, toolId: string): Promise<{ configured: boolean; detail: string }> {
     if (isLocalWindows(containerId)) return windowsCliService.configure(containerId, toolId);
+    if (isLocalOnlyTool(toolId)) throw new Error('WorkBuddy 自定义模型仅支持在 Windows 本机纳管，容器内不适用');
     const tool = getTool(toolId);
     if (!tool) throw new Error(`未知 CLI：${toolId}`);
     const c = containersRepo.get(containerId);
@@ -400,6 +403,7 @@ export const cliService = {
   /** Remove injected config (without uninstalling the CLI itself) */
   async removeConfig(containerId: string, toolId: string): Promise<void> {
     if (isLocalWindows(containerId)) return windowsCliService.removeConfig(containerId, toolId);
+    if (isLocalOnlyTool(toolId)) throw new Error('WorkBuddy 自定义模型仅支持在 Windows 本机纳管，容器内不适用');
     const tool = getTool(toolId);
     const cfgPath = tool?.configPath ?? '';
     const restoreFile =
@@ -454,6 +458,7 @@ export const cliService = {
   /** Uninstall the CLI itself (npm/pip uninstall) */
   async uninstall(containerId: string, toolId: string): Promise<{ output: string }> {
     if (isLocalWindows(containerId)) return windowsCliService.uninstall(containerId, toolId);
+    if (isLocalOnlyTool(toolId)) throw new Error('WorkBuddy 自定义模型仅支持在 Windows 本机纳管，容器内不适用');
     const tool = getTool(toolId);
     if (!tool) throw new Error(`未知 CLI：${toolId}`);
     await this.removeConfig(containerId, toolId);
@@ -521,6 +526,7 @@ import { installWindowsCli } from './windows-install.ts';
 
 export async function installCli(containerId: string, toolId: string): Promise<Job> {
   if (isLocalWindows(containerId)) return installWindowsCli(containerId, toolId);
+  if (isLocalOnlyTool(toolId)) throw new Error('WorkBuddy 随桌面版安装，Nexus 只纳管它的自定义模型配置');
   const tool = getTool(toolId);
   if (!tool) throw new Error(`未知 CLI：${toolId}`);
   const c = containersRepo.get(containerId);

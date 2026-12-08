@@ -82,6 +82,7 @@ export const CLI_LABEL: Record<string, string> = {
   claude: 'Claude Code',
   codex: 'Codex CLI',
   kimi: 'Kimi CLI',
+  workbuddy: 'WorkBuddy',
 };
 
 /** Chinese labels for Docker container statuses */

@@ -51,12 +51,42 @@ interface DetailPayload {
   gatewayBase: string;
 }
 
-const TOOLS = [
+interface ToolMeta {
+  id: string;
+  protocol: 'anthropic' | 'codex' | 'openai';
+  endpoint: string;
+  configType: 'env' | 'file';
+  requiresRuntime: 'node' | 'python' | 'none';
+  configHint: string;
+  /** Windows host only: WorkBuddy has no in-container presence */
+  localOnly?: boolean;
+  /** Shipped by its own installer; Nexus only takes over its config */
+  installable?: boolean;
+  /** One credential/model per config entry, so a single node-level model override does not apply */
+  perEntryModel?: boolean;
+}
+
+const TOOLS: ToolMeta[] = [
   { id: 'claude', protocol: 'anthropic', endpoint: '/anthropic', configType: 'env', requiresRuntime: 'node', configHint: '~/.claude/settings.json' },
   { id: 'codex', protocol: 'codex', endpoint: '/codex/v1', configType: 'file', requiresRuntime: 'node', configHint: '~/.codex/config.toml' },
   // Kimi Code CLI is a single-binary distribution, no Node/Python needed; config is written to TOML, it does not read env vars
   { id: 'kimi', protocol: 'openai', endpoint: '/openai/v1', configType: 'file', requiresRuntime: 'none', configHint: '~/.kimi-code/config.toml' },
-] as const;
+  // WorkBuddy keeps one url+Key per custom model; taking it over rewrites every entry instead of injecting one base URL
+  { id: 'workbuddy', protocol: 'openai', endpoint: '/workbuddy/v1', configType: 'file', requiresRuntime: 'none', configHint: '~/.workbuddy/models.json', localOnly: true, installable: false, perEntryModel: true },
+];
+
+/** Count model entries in a WorkBuddy models.json payload; masked keys keep it valid JSON */
+function countModels(raw?: string | null): number {
+  if (!raw) return 0;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.length;
+    const list = (parsed as { models?: unknown }).models;
+    return Array.isArray(list) ? list.length : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function StepIcon({ status }: { status: string }) {
   if (status === 'success') return <CheckCircle2 className="size-3.5 text-ok" />;
@@ -79,6 +109,8 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
   const [savingModel, setSavingModel] = useState<string | null>(null);
   /** CLI card expansion state: all collapsed by default, toggle via the top-right icon */
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  /** WorkBuddy's config is per-model, so it is auto-expanded once when detected but not yet routed — otherwise the row gives no hint that there is anything to configure */
+  const wbAutoExpanded = useRef(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const load = useCallback(async () => {
@@ -97,6 +129,11 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
     try {
       const res = await api.get<ProbeResponse>(`/api/containers/${containerId}/cli`);
       setProbe(res);
+      const wb = res.tools?.find((t) => t.tool === 'workbuddy');
+      if (!wbAutoExpanded.current && wb?.result.installed && !wb.result.configMatchesGateway) {
+        wbAutoExpanded.current = true;
+        setExpanded((s) => ({ ...s, workbuddy: true }));
+      }
       await refresh();
     } catch (e) {
       toast.push((e as Error).message, 'error');
@@ -211,6 +248,8 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
 
   const meta = CLI_STATUS_META[container.cliStatus] ?? CLI_STATUS_META.unknown;
   const local = container.nodeKind === 'windows-local' || container.id === 'local-windows';
+  // Local-only clients such as WorkBuddy are hidden for Docker containers
+  const tools = TOOLS.filter((t) => !t.localOnly || local);
   const base = detail?.gatewayBase ?? (local ? 'http://127.0.0.1:8899' : 'http://host.docker.internal:8899');
   const key = container.virtualKey ?? tr("（尚未生成）");
 
@@ -253,8 +292,16 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
               }
             />
             <div className="divide-y divide-line">
-              {TOOLS.map((tool) => {
+              {tools.map((tool) => {
                 const p = probeOf(tool.id);
+                const workbuddyProjects = probe?.workbuddyProjects ?? [];
+                // WorkBuddy has no single base URL, so the row shows how many custom models are actually in scope
+                const modelCount = tool.perEntryModel
+                  ? countModels(p?.result.configRaw) + workbuddyProjects.reduce((sum, x) => sum + x.models, 0)
+                  : 0;
+                // Before the first probe returns, rows must read "probing", not "not installed" — otherwise the page
+                // briefly claims nothing is installed, which reads as "this client is not supported"
+                const pending = !p;
                 const installed = p?.result.installed ?? false;
                 const configured = p?.result.configMatchesGateway ?? false;
                 const runtimeOk =
@@ -266,7 +313,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                 const isPrimary = container.cliTool === tool.id;
 
                 const open = !!expanded[tool.id];
-                const overrideModel = container.modelOverrides?.[tool.id as 'claude' | 'codex' | 'kimi'];
+                const overrideModel = container.modelOverrides?.[tool.id as 'claude' | 'codex' | 'kimi' | 'workbuddy'];
 
                 return (
                   <div key={tool.id}>
@@ -281,12 +328,29 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                       >
                         <h3 className="text-[13px] font-medium text-ink">{CLI_LABEL[tool.id]}</h3>
                         {isPrimary ? <Badge tone="info" dot={false}>{tr("主 CLI")}</Badge> : null}
-                        <Badge tone={installed ? 'ok' : 'muted'} dot={false}>
-                          {installed ? tr("已安装") : tr("未安装")}
-                        </Badge>
-                        <Badge tone={configured ? 'ok' : installed ? 'warn' : 'muted'} dot={false}>
-                          {configured ? tr("已接网关") : tr("未接网关")}
-                        </Badge>
+                        {pending ? (
+                          <Badge tone="muted" dot={false}>{tr("探测中…")}</Badge>
+                        ) : (
+                          <>
+                            <Badge tone={installed ? 'ok' : 'muted'} dot={false}>
+                              {installed
+                                ? tr(tool.installable === false ? "已发现" : "已安装")
+                                : tr(tool.installable === false ? "未发现" : "未安装")}
+                            </Badge>
+                            <Badge tone={configured ? 'ok' : installed ? 'warn' : 'muted'} dot={false}>
+                              {configured ? tr("已接网关") : tr("未接网关")}
+                            </Badge>
+                          </>
+                        )}
+                        {installed && tool.perEntryModel ? (
+                          <span
+                            className="text-[10.5px] text-ink-faint"
+                            title={tr("用户级与项目级 models.json 中的自定义模型总数")}
+                          >
+                            {modelCount}
+                            {tr(" 个自定义模型")}
+                          </span>
+                        ) : null}
                         {installed && overrideModel ? (
                           <span className="truncate font-mono text-[10.5px] text-ink-faint" title={overrideModel}>
                             {overrideModel}
@@ -310,9 +374,9 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
                             <p className="font-mono text-[11px] text-ink-faint">
-                              {p?.result.binPath ?? tr("未找到可执行文件")} · 协议 {tool.protocol} → {tool.endpoint}
+                              {p?.result.binPath ?? tr(tool.perEntryModel ? "未找到配置文件" : "未找到可执行文件")} · 协议 {tool.protocol} → {tool.endpoint}
                             </p>
-                            {p ? (
+                            {p && !tool.perEntryModel ? (
                               <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
                                 <span className="text-ink-faint">{tr("运行时")}</span>
                                 {(
@@ -330,7 +394,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                               </div>
                             ) : null}
                           </div>
-                          {installed ? (
+                          {installed && !tool.perEntryModel ? (
                             <div className="flex w-full flex-wrap items-center gap-1.5" title={tr("此 CLI 单独使用的模型；留空则跟随提供商默认模型")}>
                               <span className="text-[11px] text-ink-faint">{tr("模型")}</span>
                               <Select
@@ -356,7 +420,11 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                             </div>
                           ) : null}
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {!installed ? (
+                            {!installed && tool.installable === false ? (
+                              <p className="max-w-64 text-[11px] leading-4 text-ink-faint text-pretty">
+                                {tr("请先在 WorkBuddy 中添加自定义模型（用户级或项目级），再回到这里接入网关。")}
+                              </p>
+                            ) : !installed ? (
                               <Button
                                 variant="primary"
                                 disabled={busy === `install:${tool.id}` || container.status !== 'running'}
@@ -418,6 +486,64 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                             />
                           </div>
                         ) : null}
+
+                        {/* WorkBuddy also reads a per-project models.json; list them here so their keys are accounted for */}
+                        {local && tool.perEntryModel ? (
+                          <div className="mt-3 border-t border-line pt-3">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="text-[11px] font-medium text-ink">{tr("项目级配置")}</span>
+                              <span className="text-[10.5px] text-ink-faint">
+                                {tr("WorkBuddy 已打开的项目各自的 models.json；同 id 模型覆盖用户级")}
+                              </span>
+                              {workbuddyProjects.length ? (
+                                <Badge
+                                  tone={
+                                    workbuddyProjects.every((x) => x.models > 0 && x.managed === x.models) ? 'ok' : 'warn'
+                                  }
+                                  dot={false}
+                                >
+                                  {workbuddyProjects.filter((x) => x.managed > 0).length}/{workbuddyProjects.length}{' '}
+                                  {tr("已纳管")}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            {workbuddyProjects.length ? (
+                              <div className="mt-2 space-y-1.5">
+                                {workbuddyProjects.map((project) => (
+                                  <details
+                                    key={project.file}
+                                    className="group overflow-hidden rounded-md border border-line bg-canvas"
+                                  >
+                                    <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 [&::-webkit-details-marker]:hidden">
+                                      <ChevronRight className="size-3.5 shrink-0 text-ink-faint transition-transform duration-150 group-open:rotate-90" />
+                                      <span className="min-w-0 truncate font-mono text-[11px] text-ink" title={project.root}>
+                                        {project.root}
+                                      </span>
+                                      <Badge
+                                        tone={
+                                          project.models > 0 && project.managed === project.models ? 'ok' : 'warn'
+                                        }
+                                        dot={false}
+                                      >
+                                        {project.managed}/{project.models} {tr("已纳管")}
+                                      </Badge>
+                                    </summary>
+                                    <div className="border-t border-line px-3 py-2.5">
+                                      <CodeBlock
+                                        title={`${project.dirName}/models.json`}
+                                        code={project.configRaw ?? ''}
+                                      />
+                                    </div>
+                                  </details>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="mt-1.5 text-[11px] leading-4 text-ink-faint text-pretty">
+                                {tr("未发现项目级 models.json：WorkBuddy 打开带项目级配置的工程后，这里会列出对应文件。")}
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -432,6 +558,9 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
               <KV k={tr("Anthropic 端点")} v={<span className="font-mono text-[11px]">{base}/anthropic</span>} />
               <KV k={tr("OpenAI 兼容端点")} v={<span className="font-mono text-[11px]">{base}/openai/v1</span>} />
               <KV k={tr("Codex 端点")} v={<span className="font-mono text-[11px]">{base}/codex/v1</span>} />
+              {local ? (
+                <KV k={tr("WorkBuddy 端点")} v={<span className="font-mono text-[11px]">{base}/workbuddy/v1</span>} />
+              ) : null}
               <KV k={tr("虚拟 Key")} v={<span className="font-mono text-[11px] text-accent">{key}</span>} />
               <CodeBlock title={local ? tr("在本机自测网关连通性") : tr("在容器内自测网关连通性")} code={curlSample} />
               <div className="flex flex-wrap items-center gap-2">
@@ -552,10 +681,18 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
       <ConfirmDialog
         open={!!confirmUninstall}
         onClose={() => setConfirmUninstall(null)}
-        title={trt`卸载 ${confirmUninstall ? CLI_LABEL[confirmUninstall] : ''}？`}
-        desc={local
-          ? tr("移除网关配置并卸载本机 CLI。单二进制工具只移除配置，不删除安装目录。")
-          : tr("移除网关配置并卸载容器内的 CLI。不影响镜像，重新安装即可恢复。")}
+        title={
+          confirmUninstall === 'workbuddy'
+            ? tr("移除 WorkBuddy 的网关配置？")
+            : trt`卸载 ${confirmUninstall ? CLI_LABEL[confirmUninstall] : ''}？`
+        }
+        desc={
+          confirmUninstall === 'workbuddy'
+            ? tr("还原用户级与项目级 models.json 的原文件，不会卸载 WorkBuddy。")
+            : local
+              ? tr("移除网关配置并卸载本机 CLI。单二进制工具只移除配置，不删除安装目录。")
+              : tr("移除网关配置并卸载容器内的 CLI。不影响镜像，重新安装即可恢复。")
+        }
         confirmLabel={tr("确认卸载")}
         busy={!!busy}
         onConfirm={async () => {

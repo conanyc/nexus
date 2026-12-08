@@ -9,7 +9,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 
-Nexus is a desktop tool that connects AI CLIs (Claude Code, Codex CLI, Kimi CLI) running on a Windows host and inside Docker containers to a single local gateway. CLIs are installed on the nodes; real API keys and usage data are stored centrally on the gateway.
+Nexus is a desktop tool that connects AI CLIs (Claude Code, Codex CLI, Kimi CLI) running on a Windows host and inside Docker containers to a single local gateway. On the Windows host it can also take over WorkBuddy's custom model list, pulling every per-entry vendor key into the gateway. CLIs are installed on the nodes; real API keys and usage data are stored centrally on the gateway.
 
 ![Overview](docs/screenshots/01-overview.png)
 
@@ -32,6 +32,7 @@ The tool does not modify container images: no Dockerfile changes, no rebuilds, a
 - Model selection: a default model per provider, with overrides per node and CLI
 - Auto-managed nodes: containers whose name or image matches a keyword (`builder`, `crosscompile`, etc.) join automatically
 - Simulated upstream: authentication, metering, and the dashboard work without a real key, enabling offline testing at no cost
+- WorkBuddy custom models: rewrites each entry of the user-level `~/.workbuddy/models.json` and of each project-level models.json, imports the per-entry vendor keys into the gateway, and leaves only a virtual key on the host
 
 ## Getting started
 
@@ -65,7 +66,7 @@ The desktop build runs on double-click, with a built-in window and system tray a
 ## Usage workflow
 
 1. **Select a node.** The Nodes page lists two kinds: the Windows host (the machine running the app) and Docker containers (auto-managed by keyword match or registered manually).
-2. **Attach a CLI.** In the node detail view, install any missing CLI, then click "Attach to gateway". Claude Code configuration goes to `~/.claude/settings.json`, plus a standalone `CLAUDE_CODE_AUTO_MODE_SERVER=0` block that disables the auto-mode server check that fails behind a gateway; Codex and Kimi get their own `config.toml`, with the original backed up first.
+2. **Attach a CLI.** In the node detail view, install any missing CLI, then click "Attach to gateway". WorkBuddy ships with its own installer, so add a custom model in WorkBuddy first and then attach it. Claude Code configuration goes to `~/.claude/settings.json`, plus a standalone `CLAUDE_CODE_AUTO_MODE_SERVER=0` block that disables the auto-mode server check that fails behind a gateway; Codex and Kimi get their own `config.toml`, with the original backed up first.
 3. **Select models.** Each provider card has a default model; to give one node a different model from the same provider, set it in the node detail under that CLI. Priority: node override > provider default > first alias. Re-attach that CLI once to apply.
 4. **Run the CLIs.** Run `claude` / `codex` / `kimi` inside the container, or open a new PowerShell window on the host. Requests flow through the gateway automatically.
 5. **Switch to real upstreams.** Enter a real API key on the Providers page; the gateway routes to providers with real keys first, and re-attaching maps model names to what that upstream actually recognizes.
@@ -86,7 +87,7 @@ flowchart TB
     end
 
     subgraph GATEWAY["AI gateway - :8899"]
-        EP["/anthropic · /openai/v1 · /codex/v1"]
+        EP["/anthropic · /openai/v1 · /codex/v1 · /workbuddy/v1"]
         INJ["virtual key -> real key injection"]
         MET["SSE passthrough + token metering"]
         EP --> INJ --> MET
@@ -137,6 +138,18 @@ Addresses, endpoints, and model lists are built in; adding a provider requires o
 - Domestic providers' Anthropic endpoints accept both authentication styles (`x-api-key` and `Authorization: Bearer`); the gateway sends both.
 - USD pricing (Anthropic / OpenAI) converts to CNY at the configured rate in Settings; models without published prices are recorded as 0 and shown as "unpriced".
 
+## WorkBuddy custom models
+
+WorkBuddy keeps one `url` + `apiKey` per model rather than a single base URL and key, so it is taken over differently:
+
+1. The WorkBuddy card appears only on the Windows host node (WorkBuddy has no in-container form) and probes the user-level `~/.workbuddy/models.json` plus the project-level models.json of every project WorkBuddy has opened.
+2. On "Attach to gateway", each entry is read in turn: the protocol and vendor base are derived from `url`, the real key is imported as a provider (AES-256-GCM at rest; an existing keyed card is reused, never overwritten), and an alias is added for the model id.
+3. The entry is rewritten to `http://127.0.0.1:8899/workbuddy/v1` with the virtual key `nm_localwin`; `name`, capability flags, and context length are preserved. The original file is backed up as `models.json.bak.anm` and restored when the config is removed.
+4. Only OpenAI Chat Completions / Responses endpoints are taken over; Anthropic-native entries (`…/v1/messages`) are left untouched and reported with the reason.
+5. Project-level config: when WorkBuddy opens a project it also reads that project's models.json, whose same-`id` entries override the user list. Nexus reads the opened-project list from the `workspaces` table of `~/.workbuddy/workbuddy.db` (read-only, never modified), then probes `.workbuddy/models.json` and `.codebuddy/models.json` inside each project (builds differ in the directory name; whichever exists is taken over). The card lists every project with a managed/total count and the masked file content.
+6. A project-level original is backed up under the Nexus data directory (`backups/workbuddy/`), so no `.bak.anm` artifact lands in the project; removing the config restores user-level and project-level files byte for byte.
+7. Usage is attributed to `workbuddy` separately from Kimi and other OpenAI-compatible clients. WorkBuddy watches these files and reloads them without a restart.
+
 ## Configuration
 
 `%APPDATA%/ai-node-manager/settings.json`; restart to apply:
@@ -160,7 +173,8 @@ The Settings page also provides encrypted backup and restore (database, settings
 
 - The admin UI has no authentication but binds to `127.0.0.1` only. The gateway must be reachable from containers and authenticates requests with virtual keys. Do not expose port 8899 to the public internet.
 - Gateway logs record container name, model, tokens, and cost; they never record request bodies or raw keys.
-- Currently, only three terminal CLIs are managed: Claude Code, Codex CLI, Kimi Code CLI. ZCode is a desktop IDE and DeepSeek Harness a local web UI; both are out of scope.
+- Currently, three terminal CLIs (Claude Code, Codex CLI, Kimi Code CLI) plus WorkBuddy's custom model config on the Windows host are managed. ZCode is a desktop IDE and DeepSeek Harness a local web UI; both are out of scope.
+- WorkBuddy's original `models.json` contains plaintext real keys. After attaching the gateway, only the virtual key remains locally; the original is backed up as `models.json.bak.anm` (also plaintext) and can be deleted once the migration is verified.
 - Metering reads upstream `usage` fields first and estimates from character counts when they are missing; costs are indicative rather than authoritative for billing.
 - Not yet implemented (roadmap): remote nodes (Node Agent + WebSocket tunnel), native OS Keychain, multi-user RBAC, cross-protocol translation.
 

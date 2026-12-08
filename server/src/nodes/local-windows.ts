@@ -68,13 +68,24 @@ export function ensureLocalWindowsNode(): AnmContainer {
  *
  * Pass UTF-16LE base64 via -EncodedCommand: when the script contains Chinese paths, quotes or newlines,
  * command-line escaping on Windows is extremely fragile; encoding delivers it verbatim and does not depend on the caller's code page.
+ *
+ * A prologue is prepended for two reasons learned from real runs:
+ *  - Progress records are written to stderr as CLIXML and get merged into the captured output, corrupting file contents
+ *    and JSON/TOML parsing. Silencing progress keeps the payload clean.
+ *  - The default console output encoding is the OEM code page (GBK on zh-CN), so any Chinese text read from a config file
+ *    comes back garbled when decoded as UTF-8. Forcing UTF-8 makes both probes and config round-trips lossless.
  */
 export async function powershell(
   script: string,
   timeoutMs = 60000,
   extraEnv: Record<string, string> = {},
 ): Promise<{ exitCode: number; output: string }> {
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const prologue = [
+    "$ProgressPreference = 'SilentlyContinue'",
+    'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
+    'try { $OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
+  ].join('\n');
+  const encoded = Buffer.from(`${prologue}\n${script}`, 'utf16le').toString('base64');
   const args = [
     '-NoProfile',
     '-NonInteractive',

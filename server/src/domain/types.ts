@@ -50,10 +50,13 @@ export interface AnmContainer {
    * { claude: 'qianfan-code-latest', kimi: 'ernie-5.5-flash-preview' }.
    * An empty value means use the default model of the provider selected for that CLI (provider.defaultModel).
    */
-  modelOverrides: Partial<Record<'claude' | 'codex' | 'kimi', string>>;
+  modelOverrides: Partial<Record<CliToolId, string>>;
 }
 
 export type Protocol = 'anthropic' | 'openai' | 'codex';
+
+/** Managed clients. workbuddy is local-only: it reads ~/.workbuddy/models.json, not container env/config. */
+export type CliToolId = 'claude' | 'codex' | 'kimi' | 'workbuddy';
 
 /**
  * Upstream endpoint capability. Inbound codex requests require the upstream to have the responses capability;
@@ -85,7 +88,7 @@ export interface ProviderEndpoint {
 }
 
 export interface AICLITool {
-  id: 'claude' | 'codex' | 'kimi';
+  id: CliToolId;
   name: string;
   bin: string;
   /** Extra probe paths (used when the installer puts binaries in a non-PATH directory; supports $HOME expansion) */
@@ -97,6 +100,21 @@ export interface AICLITool {
    *   script    — official single-file install script, bundles its own binary, requires no runtime
    */
   install: { manager: 'npm' | 'pip' | 'script'; pkg: string; command: string };
+  /**
+   * Scope: all = both Windows host and Docker containers; local = Windows host only.
+   * WorkBuddy ships with the desktop app and has no in-container presence, so it is local-only.
+   */
+  scope?: 'all' | 'local';
+  /**
+   * Whether Nexus can install it. WorkBuddy is delivered by its own installer; our only job is to take over
+   * its custom model config, so the UI swaps "install" for a short instruction.
+   */
+  installable?: boolean;
+  /**
+   * A config that holds one entry per model (WorkBuddy models.json) cannot be pinned to a single
+   * node-level model override; the UI hides the model dropdown for such clients.
+   */
+  perEntryModel?: boolean;
   /**
    * Fallback mirror when npm's official registry is unreachable (for faster access in China).
    * Only appended automatically when manager=npm and the main command doesn't specify --registry; does not modify the user's global npm config.

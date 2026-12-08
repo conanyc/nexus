@@ -9,7 +9,7 @@
 
 <p align="center">简体中文 | <a href="README.en.md">English</a></p>
 
-Nexus 是一款桌面工具，为运行在 Windows 本机和 Docker 容器中的 AI CLI（Claude Code、Codex CLI、Kimi CLI）提供统一的接入与计量。CLI 安装在各节点上，真实 API Key 与用量数据集中存储于本地网关。
+Nexus 是一款桌面工具，为运行在 Windows 本机和 Docker 容器中的 AI CLI（Claude Code、Codex CLI、Kimi CLI）提供统一的接入与计量。Windows 本机还可以纳管 WorkBuddy 的自定义模型配置，把逐条平铺的厂商 Key 一并收归网关。CLI 安装在各节点上，真实 API Key 与用量数据集中存储于本地网关。
 
 ![概览](docs/screenshots/01-overview.png)
 
@@ -32,6 +32,7 @@ Nexus 是一款桌面工具，为运行在 Windows 本机和 Docker 容器中的
 - 模型选择：为每个提供商配置默认模型，可按节点与 CLI 覆盖为同提供商的其他模型
 - 自动纳管：容器名或镜像匹配关键词（`builder`、`crosscompile` 等）时自动纳入管理
 - 模拟上游：无需真实 Key 即可验证鉴权、计量与看板，支持离线联调且不产生费用
+- WorkBuddy 自定义模型纳管：逐条改写用户级 `~/.workbuddy/models.json` 与各项目级 models.json，把每条模型的厂商 Key 导入网关，本机只保留虚拟 Key
 
 ## 快速开始
 
@@ -65,7 +66,7 @@ npm run dist       # 产出 release/Nexus-Setup-<版本>.exe（安装版）
 ## 操作流程
 
 1. **选择节点**。「节点」页列出两类节点：Windows 本机（运行本软件的宿主机）与 Docker 容器（匹配关键词自动纳管，也可手动注册）。
-2. **接入 CLI**。在节点详情页中，对缺失的 CLI 点击「一键安装」，随后点击「接入网关」。Claude Code 的配置写入 `~/.claude/settings.json`，并单独写入 `CLAUDE_CODE_AUTO_MODE_SERVER=0` 以关闭经网关中转时不可用的 auto mode 服务端检查；Codex 与 Kimi 的配置写入各自的 `config.toml`，原文件会自动备份。
+2. **接入 CLI**。在节点详情页中，对缺失的 CLI 点击「一键安装」，随后点击「接入网关」；WorkBuddy 由自身安装包提供，只需在 WorkBuddy 里先添加自定义模型，再点「接入网关」。Claude Code 的配置写入 `~/.claude/settings.json`，并单独写入 `CLAUDE_CODE_AUTO_MODE_SERVER=0` 以关闭经网关中转时不可用的 auto mode 服务端检查；Codex 与 Kimi 的配置写入各自的 `config.toml`，原文件会自动备份。
 3. **选择模型**。在「提供商」页为每张卡片配置默认模型；若某个节点需要使用同提供商的其他模型，可在节点详情页对应 CLI 的模型下拉框中单独指定。优先级：节点单独选择 > 提供商默认 > 首个别名。修改后需对该 CLI 重新接入网关才能生效。
 4. **使用**。在容器中直接运行 `claude` / `codex` / `kimi`，在 Windows 本机则新开一个 PowerShell 窗口。请求自动经网关转发。
 5. **切换真实上游**。在「提供商」页填入真实 API Key，网关将优先把请求路由至配置了真实 Key 的提供商；重新接入网关后，模型名会自动映射为该上游可识别的名称。
@@ -86,7 +87,7 @@ flowchart TB
     end
 
     subgraph GATEWAY["AI 网关 · :8899"]
-        EP["/anthropic · /openai/v1 · /codex/v1"]
+        EP["/anthropic · /openai/v1 · /codex/v1 · /workbuddy/v1"]
         INJ["虚拟 Key → 真实 Key 注入"]
         MET["SSE 透传 + Token 计量"]
         EP --> INJ --> MET
@@ -137,6 +138,18 @@ flowchart TB
 - 国内提供商的 Anthropic 端点同时接受两种鉴权方式（`x-api-key` 与 `Authorization: Bearer`），网关会同时发送两者。
 - 美元定价（Anthropic / OpenAI）按设置中的汇率折算为人民币；未提供公开价格的模型成本记为 0，看板标注为「未定价」。
 
+## WorkBuddy 自定义模型纳管
+
+WorkBuddy 的模型列表是「一个模型一条 `url` + `apiKey`」，与三个 CLI 的单 base + Key 不同，因此纳管方式也不同：
+
+1. 节点详情页的 WorkBuddy 卡片只在本机节点出现（WorkBuddy 没有容器内形态），探测对象是用户级 `~/.workbuddy/models.json`，以及 WorkBuddy 已打开过的工程里的项目级 models.json。
+2. 点「接入网关」后，逐条读取模型条目：按 `url` 识别协议与厂商地址，把真实 Key 导入「提供商」页（AES-256-GCM 加密，已有 Key 的卡片复用不覆盖），并补齐同名模型别名。
+3. 条目改写为 `http://127.0.0.1:8899/workbuddy/v1` + 虚拟 Key `nm_localwin`，`name`、能力标记与上下文长度等字段原样保留；原文件备份为 `models.json.bak.anm`，移除配置时原样还原。
+4. 只有 OpenAI Chat Completions / Responses 端点会被纳管；`…/v1/messages` 这类 Anthropic 直连条目暂不纳管，保留原配置并在结果里列出原因。
+5. 项目级配置：WorkBuddy 打开某个工程时会再读该工程的 models.json，同名模型覆盖用户级。Nexus 从 `~/.workbuddy/workbuddy.db` 的 `workspaces` 表读出本机打开过的工程列表（只读，不改动），逐个探测 `.workbuddy/models.json` 与 `.codebuddy/models.json`（不同发行版用不同目录名，存在哪个就纳管哪个），卡片里会逐个项目列出「已纳管/总数」与脱敏后的原文。
+6. 项目级原文件备份在 Nexus 数据目录（`backups/workbuddy/`），不会在工程里留下 `.bak.anm`；移除配置时用户级与项目级一并逐字节还原。
+7. 用量按 `workbuddy` 单独归因，不与 Kimi 等 OpenAI 兼容客户端混在一起；WorkBuddy 会监听这些文件并自动重载，无需重启。
+
 ## 配置
 
 `%APPDATA%/ai-node-manager/settings.json`，改动后重启生效：
@@ -160,7 +173,8 @@ flowchart TB
 
 - 管理面不启用鉴权，但仅绑定 `127.0.0.1`；网关必须对容器可达，通过虚拟 Key 鉴权。请勿将端口 8899 暴露至公网。
 - 网关日志记录容器名、模型、Token 与成本，不记录请求正文或 Key 明文。
-- 目前仅纳管三个终端 CLI：Claude Code、Codex CLI、Kimi Code CLI。ZCode 为桌面 IDE，DeepSeek Harness 为本地 Web UI，均不在支持范围内。
+- 目前纳管三类终端 CLI（Claude Code、Codex CLI、Kimi Code CLI）与 Windows 本机 WorkBuddy 的自定义模型配置。ZCode 为桌面 IDE，DeepSeek Harness 为本地 Web UI，均不在支持范围内。
+- WorkBuddy 的 `models.json` 原文件里是明文真实 Key；接入网关后本机只保留虚拟 Key，原文件备份为 `models.json.bak.anm`（同样是明文），确认迁移完成后可自行删除该备份。
 - 计量优先读取上游 `usage` 字段，缺失时按字符数估算；成本为参考值，以账单为准。
 - 尚未实现（路线图）：远程节点（Node Agent + WebSocket 隧道）、操作系统 Keychain 原生集成、多用户 RBAC、跨协议翻译层。
 

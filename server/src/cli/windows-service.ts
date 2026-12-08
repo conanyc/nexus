@@ -7,6 +7,8 @@
  * Environment variables are not written to the system/user-level Environment (needs terminal restart and pollutes the user machine);
  * Claude / Codex / Kimi all write to their own config files, with Claude using settings.json's env field.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import type { ProbeResult } from './catalog.ts';
 import { fileConfigOf, getTool, mergeClaudeSettings, parseProbe, versionAtLeast } from './catalog.ts';
 import { findModelOwner, overrideOf, providerDefaultModel } from './model-choice.ts';
@@ -14,15 +16,37 @@ import { CLI_TOOLS } from './catalog.ts';
 import { logActivity, emit } from '../core/events.ts';
 import { loadSettings } from '../core/config.ts';
 import { providersStore } from '../config/store.ts';
-import { findPreset } from '../config/presets.ts';
+import { findPreset, findPresetModel } from '../config/presets.ts';
 import { probeProtocol } from '../core/upstream-probe.ts';
 import {
   isLocalWindows,
   localGatewayBase,
   powershell,
+  LOCAL_WINDOWS_KEY,
 } from '../nodes/local-windows.ts';
 import { containersRepo, virtualKeyFor } from '../store/containers.repo.ts';
-import type { AnmContainer, CliStatus, EndpointProtocol, ModelProvider } from '../domain/types.ts';
+import {
+  baseUrlVariants,
+  isResponsesEntry,
+  isWorkbuddyManagedEntry,
+  maskWorkbuddyKeys,
+  parseWorkbuddyModels,
+  serializeWorkbuddyModels,
+  splitWorkbuddyEndpoint,
+  workbuddyGatewayUrl,
+} from './workbuddy.ts';
+import type { WorkbuddyModel, WorkbuddyProtocol } from './workbuddy.ts';
+import {
+  clearProjectBackup,
+  discoverProjectConfigs,
+  readProjectBackup,
+  saveProjectBackup,
+} from './workbuddy-projects.ts';
+import type { WorkbuddyProjectFile } from './workbuddy-projects.ts';
+import type { AnmContainer, CliStatus, EndpointProtocol, ModelProvider, ProviderEndpoint } from '../domain/types.ts';
+
+/** WorkBuddy stores its custom models here; the file is watched by the client, so a rewrite takes effect immediately */
+const WORKBUDDY_CONFIG = '.workbuddy/models.json';
 
 /** PowerShell probe script: outputs the same ANM|/ANMV|/ANMO| format as the container version's PROBE_SCRIPT */
 export const WINDOWS_PROBE_SCRIPT = [
@@ -31,6 +55,9 @@ export const WINDOWS_PROBE_SCRIPT = [
   'foreach ($b in @("claude","codex","kimi","node","npm","python","python3","pip","pip3","uv","curl")) {',
   '  Write-Output ("ANM|" + $b + "|" + (Loc $b))',
   '}',
+  // WorkBuddy has no PATH entry of its own; what we manage is its custom model config, so that file is the probe result
+  '$wb = Join-Path $env:USERPROFILE ".workbuddy\\models.json"',
+  'if (Test-Path $wb) { Write-Output ("ANM|workbuddy|" + $wb) }',
   // Recognize single-binary tools installed in their own directory even when PATH has not been refreshed
   '$homeBins = @("$env:USERPROFILE\\.claude\\local\\claude.exe", "$env:LOCALAPPDATA\\Programs\\claude\\claude.exe", "$env:USERPROFILE\\AppData\\Roaming\\npm\\claude.cmd", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.exe", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.cmd")',
   'foreach ($p in $homeBins) { if (Test-Path $p) { $n = [IO.Path]::GetFileNameWithoutExtension($p); Write-Output ("ANM|" + $n + "|" + $p) } }',
@@ -107,15 +134,27 @@ function psLiteral(value: string): string {
   return `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value, 'utf8').toString('base64')}'))`;
 }
 
-/** Read a local config file (path uses ~ relative to the user directory) */
+/**
+ * Read a local config file (path uses ~ relative to the user directory).
+ *
+ * Contents come back base64-encoded: JSON/TOML files may contain Chinese, and PowerShell's console encoding would
+ * otherwise mangle them. Base64 also keeps stray progress records from being confused with the payload.
+ */
 async function readConfig(rel: string): Promise<string | null> {
   const win = rel.replace(/^~\/?/, '').replace(/\//g, '\\');
   const script = [
     `$p = Join-Path -Path $env:USERPROFILE -ChildPath (${psLiteral(win)})`,
-    'if (Test-Path $p) { Get-Content $p -Raw -Encoding UTF8 }',
+    'if (Test-Path $p) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) }',
   ].join('\n');
   const r = await powershell(script, 15000);
-  return r.output.trim() || null;
+  const token = r.output
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && /^[A-Za-z0-9+/=]+$/.test(s))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!token) return null;
+  const text = Buffer.from(token, 'base64').toString('utf8');
+  return text.trim() ? text : null;
 }
 
 async function readToolConfig(toolId: string): Promise<string | null> {
@@ -125,6 +164,8 @@ async function readToolConfig(toolId: string): Promise<string | null> {
   }
   if (toolId === 'codex') return readConfig('.codex/config.toml');
   if (toolId === 'kimi') return readConfig('.kimi-code/config.toml');
+  // Real Keys in models.json must never reach the browser (the admin UI is loopback-only, but plaintext is still plaintext)
+  if (toolId === 'workbuddy') return maskWorkbuddyKeys(await readConfig(WORKBUDDY_CONFIG));
   return null;
 }
 
@@ -150,8 +191,8 @@ async function writeConfig(rel: string, content: string, markers: string[]): Pro
     `    if ($bak -match "${markerRe}") { Remove-Item "$p.bak.anm" -Force }`,
     '  }',
     '}',
-    '$utf8 = New-Object System.Text.UTF8Encoding($false)',
-    `[IO.File]::WriteAllText($p, ${psLiteral(content)}, $utf8)`,
+    // Write raw bytes: the payload is UTF-8 base64, so Chinese model names / vendor labels survive the round trip
+    `[IO.File]::WriteAllBytes($p, [Convert]::FromBase64String('${Buffer.from(content, 'utf8').toString('base64')}'))`,
     'if (-not (Test-Path $p) -or (Get-Item $p).Length -eq 0) { throw "写入为空" }',
     'Write-Output "ANM_WRITE_OK"',
   ].join('\n');
@@ -159,10 +200,296 @@ async function writeConfig(rel: string, content: string, markers: string[]): Pro
   if (!r.output.includes('ANM_WRITE_OK')) throw new Error(`写入 ${rel} 失败：${r.output.slice(-400)}`);
 }
 
+/**
+ * Import one WorkBuddy custom model as a Nexus provider.
+ *
+ * Credential policy: the gateway becomes the only holder of real Keys. If the matched card already has a Key we keep
+ * it (it is the centralized copy and may have been rotated since), otherwise the Key from models.json is imported and
+ * encrypted. Either way the entry's Key is removed from the local file afterwards.
+ */
+function importWorkbuddyProvider(
+  split: { protocol: WorkbuddyProtocol; baseUrl: string },
+  entry: WorkbuddyModel,
+  realKey: string,
+  modelId: string,
+): { providerName: string; importedKey: boolean; created: boolean; note?: string } {
+  const responses = isResponsesEntry(entry, split.protocol);
+  let provider = providersStore.findByBaseUrl(baseUrlVariants(split.baseUrl));
+  let created = false;
+  let importedKey = false;
+  let note: string | undefined;
+
+  if (!provider) {
+    const vendor = typeof entry.vendor === 'string' ? entry.vendor.trim() : '';
+    let host = split.baseUrl;
+    try {
+      host = new URL(split.baseUrl).host;
+    } catch {
+      /* keep the raw base as the name */
+    }
+    const endpoints: ProviderEndpoint[] = [{ protocol: 'openai', baseUrl: split.baseUrl, label: 'OpenAI 兼容' }];
+    if (responses) endpoints.push({ protocol: 'responses', baseUrl: split.baseUrl, label: 'Responses API' });
+    provider = providersStore.create({
+      name: vendor || host,
+      kind: 'openai',
+      baseUrl: split.baseUrl,
+      apiKey: realKey,
+      endpoints,
+      defaultModel: modelId,
+    });
+    created = true;
+    importedKey = true;
+  } else {
+    if (!provider.hasKey) {
+      providersStore.update(provider.id, { apiKey: realKey });
+      importedKey = true;
+    } else {
+      note = `「${provider.name}」已有 Key，保留网关侧 Key`;
+    }
+    // A responses-model entry proves the vendor speaks the Responses API, so expose that endpoint for routing
+    if (responses && !provider.endpoints.some((e) => e.protocol === 'responses')) {
+      providersStore.update(provider.id, {
+        endpoints: [...provider.endpoints, { protocol: 'responses', baseUrl: split.baseUrl, label: 'Responses API' }],
+      });
+    }
+  }
+
+  // The model id is what WorkBuddy sends in the body, so the gateway needs an alias that resolves it back to the same card
+  const fresh = providersStore.get(provider.id)!;
+  if (!fresh.aliases.some((a) => a.alias === modelId)) {
+    const preset = findPreset(fresh.presetKey);
+    const known = findPresetModel(preset, modelId);
+    providersStore.upsertAlias({
+      providerId: fresh.id,
+      alias: modelId,
+      realModel: modelId,
+      inputPrice: known?.input ?? 0,
+      outputPrice: known?.output ?? 0,
+      currency: preset?.currency ?? 'CNY',
+    });
+  }
+  return { providerName: fresh.name, importedKey, created, note };
+}
+
+/**
+ * One models.json to take over: the user-level file (driven through PowerShell, like the other CLIs) or a
+ * project-level file (plain Node fs — absolute path, no shell escaping and no console code page to fight).
+ */
+interface ModelsFileTarget {
+  /** Label used in probe results and activity logs */
+  label: string;
+  read(): Promise<string | null>;
+  write(content: string): Promise<void>;
+  /** Put the user's original file back; returns whether anything was restored */
+  restore(): Promise<boolean>;
+}
+
+async function readProjectModelsFile(file: string): Promise<string | null> {
+  try {
+    const text = await fs.promises.readFile(file, 'utf8');
+    return text.trim() ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+function userModelsTarget(): ModelsFileTarget {
+  return {
+    label: '用户级',
+    read: () => readConfig(WORKBUDDY_CONFIG),
+    write: (content) => writeConfig(WORKBUDDY_CONFIG, content, [LOCAL_WINDOWS_KEY]),
+    restore: () => restoreConfigByScript(WORKBUDDY_CONFIG, LOCAL_WINDOWS_KEY),
+  };
+}
+
+function projectModelsTarget(project: WorkbuddyProjectFile): ModelsFileTarget {
+  const label = `项目 ${path.basename(project.root) || project.root}`;
+  return {
+    label,
+    read: () => readProjectModelsFile(project.file),
+    write: async (content) => {
+      await fs.promises.mkdir(path.dirname(project.file), { recursive: true });
+      const current = await readProjectModelsFile(project.file);
+      if (current !== null && !current.includes(LOCAL_WINDOWS_KEY)) {
+        // Keep the user's own content once; a later rewrite must not replace that backup with our own output
+        if (!readProjectBackup(project.file)) saveProjectBackup(project.file, current);
+      } else if (current !== null) {
+        const stale = readProjectBackup(project.file);
+        // A backup that already carries the virtual Key is our own leftover, not the user's original
+        if (stale && stale.content.includes(LOCAL_WINDOWS_KEY)) clearProjectBackup(project.file);
+      }
+      await fs.promises.writeFile(project.file, content, 'utf8');
+    },
+    restore: async () => {
+      const current = await readProjectModelsFile(project.file);
+      if (current === null || !current.includes(LOCAL_WINDOWS_KEY)) {
+        clearProjectBackup(project.file);
+        return false;
+      }
+      const backup = readProjectBackup(project.file);
+      if (backup) await fs.promises.writeFile(project.file, backup.content, 'utf8');
+      else await fs.promises.rm(project.file, { force: true });
+      clearProjectBackup(project.file);
+      return true;
+    },
+  };
+}
+
+/**
+ * Take over one models.json: every OpenAI-compatible entry is imported as a provider and rewritten to the gateway,
+ * so the file only holds virtual Keys. Entries we cannot map are left untouched and reported, rather than silently
+ * rewritten into a config that would fail at runtime.
+ */
+async function takeOverModelsFile(
+  target: ModelsFileTarget,
+  base: string,
+  key: string,
+): Promise<{ managed: string[]; imported: string[]; skipped: string[] }> {
+  const file = parseWorkbuddyModels(await target.read());
+  if (!file) throw new Error('文件不存在或不是合法 JSON');
+  if (!file.models.length) throw new Error('里还没有自定义模型');
+
+  const managed: string[] = [];
+  const imported: string[] = [];
+  const skipped: string[] = [];
+
+  for (const entry of file.models) {
+    const modelId = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!modelId) {
+      skipped.push('缺少 id 的条目');
+      continue;
+    }
+    if (isWorkbuddyManagedEntry(entry, base, key)) {
+      managed.push(modelId);
+      continue;
+    }
+    const split = splitWorkbuddyEndpoint(typeof entry.url === 'string' ? entry.url : '');
+    if (!split) {
+      skipped.push(`${modelId}：url 为空或不是 http(s) 地址`);
+      continue;
+    }
+    if (split.protocol === 'anthropic') {
+      skipped.push(`${modelId}：Anthropic Messages 端点暂未纳管，保留原配置`);
+      continue;
+    }
+    const realKey = typeof entry.apiKey === 'string' ? entry.apiKey.trim() : '';
+    if (!realKey) {
+      skipped.push(`${modelId}：没有 apiKey，无法导入`);
+      continue;
+    }
+    const outcome = importWorkbuddyProvider(split, entry, realKey, modelId);
+    imported.push(
+      `${modelId} → ${outcome.providerName}${outcome.created ? '（新建）' : outcome.importedKey ? '（导入 Key）' : '（复用已有 Key）'}${outcome.note ? `，${outcome.note}` : ''}`,
+    );
+    entry.url = workbuddyGatewayUrl(base);
+    entry.apiKey = key;
+    managed.push(modelId);
+  }
+
+  // Never write when nothing could be taken over: an empty rewrite would destroy the user's model list
+  if (managed.length) await target.write(serializeWorkbuddyModels(file));
+  return { managed, imported, skipped };
+}
+
+/** model files we can manage right now: the user-level one always, project-level ones when they exist on disk */
+function workbuddyTargets(): ModelsFileTarget[] {
+  return [userModelsTarget(), ...discoverProjectConfigs().map(projectModelsTarget)];
+}
+
+async function configureWorkbuddy(base: string, key: string): Promise<string> {
+  const scopes: { label: string; ids: string[] }[] = [];
+  const imported: string[] = [];
+  const skipped: string[] = [];
+  const failures: string[] = [];
+
+  for (const target of workbuddyTargets()) {
+    try {
+      const outcome = await takeOverModelsFile(target, base, key);
+      if (outcome.managed.length) scopes.push({ label: target.label, ids: outcome.managed });
+      imported.push(...outcome.imported.map((line) => `${target.label} ${line}`));
+      skipped.push(...outcome.skipped.map((line) => (target.label === '用户级' ? line : `${target.label} ${line}`)));
+    } catch (e) {
+      failures.push(`${target.label}：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  const total = scopes.reduce((n, s) => n + s.ids.length, 0);
+  if (!total) {
+    throw new Error(
+      `没有任何模型可以纳管：${failures.join('；') || '未发现 models.json'}。请先在 WorkBuddy 中添加自定义模型，再来接入。`,
+    );
+  }
+
+  const parts = [`已纳管 ${total} 个自定义模型（${scopes.map((s) => `${s.label} ${s.ids.join('、')}`).join('；')}）`];
+  if (imported.length) parts.push(`上游：${imported.join('；')}`);
+  if (skipped.length) parts.push(`跳过 ${skipped.length} 个：${skipped.join('；')}`);
+  if (failures.length) parts.push(`未处理：${failures.join('；')}`);
+  parts.push('models.json 已改写为网关地址 + 虚拟 Key，WorkBuddy 会自动重载');
+  return parts.join('；');
+}
+
+/**
+ * Restore a config file we previously rewrote (PowerShell side, `~`-relative path).
+ *
+ * Recognize both old and new brand markers: config.toml written by old versions starts with "AI Node Manager" on the
+ * first line; new versions use "Nexus". WorkBuddy's JSON has no comment syntax, so the virtual Key is the marker there.
+ * Returns whether a rewrite of ours was actually found and undone.
+ */
+async function restoreConfigByScript(rel: string, markerRe: string): Promise<boolean> {
+  const win = rel.replace(/^~\/?/, '').replace(/\//g, '\\');
+  const script = [
+    `$p = Join-Path -Path $env:USERPROFILE -ChildPath (${psLiteral(win)})`,
+    'if (-not (Test-Path $p)) { Write-Output "ANM_CLEAN_OK"; exit 0 }',
+    `if ((Get-Content $p -Raw -Encoding UTF8) -match "${markerRe}") {`,
+    '  if (Test-Path "$p.bak.anm") { Move-Item "$p.bak.anm" $p -Force } else { Remove-Item $p -Force }',
+    '  Write-Output "ANM_RESTORED"',
+    '}',
+    'Write-Output "ANM_CLEAN_OK"',
+  ].join('\n');
+  const r = await powershell(script, 30000);
+  return r.output.includes('ANM_RESTORED');
+}
+
+export interface WorkbuddyProjectProbe {
+  /** Project root (the directory WorkBuddy has open) */
+  root: string;
+  /** Data directory name inside the project: .workbuddy or .codebuddy */
+  dirName: string;
+  /** Absolute path of the project's models.json */
+  file: string;
+  /** Entries in the file */
+  models: number;
+  /** Entries already pointing at this gateway */
+  managed: number;
+  /** File content with real Keys masked, for display only */
+  configRaw: string | null;
+}
+
+/** Project-level model files of the projects WorkBuddy has opened, for the node detail page */
+async function probeWorkbuddyProjects(base: string, key: string): Promise<WorkbuddyProjectProbe[]> {
+  const projects = discoverProjectConfigs();
+  const out: WorkbuddyProjectProbe[] = [];
+  for (const project of projects) {
+    const raw = await readProjectModelsFile(project.file);
+    const file = parseWorkbuddyModels(raw);
+    out.push({
+      root: project.root,
+      dirName: project.dirName,
+      file: project.file,
+      models: file?.models.length ?? 0,
+      managed: file ? file.models.filter((m) => isWorkbuddyManagedEntry(m, base, key)).length : 0,
+      configRaw: maskWorkbuddyKeys(raw),
+    });
+  }
+  return out;
+}
+
 export interface ProbeAllResult {
   tools: { tool: string; result: ProbeResult }[];
   primary: string | null;
   status: CliStatus;
+  /** Present for WorkBuddy only: project-level model files found on this machine */
+  workbuddyProjects?: WorkbuddyProjectProbe[];
 }
 
 export const windowsCliService = {
@@ -177,10 +504,23 @@ export const windowsCliService = {
     const base = localGatewayBase();
 
     const probeRes = await powershell(WINDOWS_PROBE_SCRIPT, 30000);
+    const key = c.virtualKey ?? virtualKeyFor(id);
     const tools: ProbeAllResult['tools'] = [];
+    let workbuddyProjects: WorkbuddyProjectProbe[] | undefined;
     for (const tool of CLI_TOOLS) {
       const configRaw = await readToolConfig(tool.id);
-      tools.push({ tool: tool.id, result: parseProbe(tool, probeRes.output, configRaw, base) });
+      const result = parseProbe(tool, probeRes.output, configRaw, base);
+      if (tool.id === 'workbuddy') {
+        workbuddyProjects = await probeWorkbuddyProjects(base, key);
+        // A project-level file counts as "WorkBuddy is configured here" even without a user-level one:
+        // the client merges the project list over the user list (same-id entries win), so it is a real entry point
+        if (workbuddyProjects.length && !result.installed) {
+          result.installed = true;
+          result.binPath = workbuddyProjects[0].file;
+        }
+        if (workbuddyProjects.some((p) => p.managed > 0)) result.configMatchesGateway = true;
+      }
+      tools.push({ tool: tool.id, result });
     }
 
     const installed = tools.filter((t) => t.result.installed);
@@ -203,7 +543,7 @@ export const windowsCliService = {
       lastProbeAt: new Date().toISOString(),
     });
     emit('container', { id, probe: true });
-    return { tools, primary, status };
+    return { tools, primary, status, workbuddyProjects };
   },
 
   async configure(id: string, toolId: string): Promise<{ configured: boolean; detail: string }> {
@@ -215,6 +555,14 @@ export const windowsCliService = {
 
     const key = c.virtualKey ?? virtualKeyFor(id);
     const base = localGatewayBase();
+    // WorkBuddy: the model and upstream live in each models.json entry, so there is no single node-level model to pin
+    if (toolId === 'workbuddy') {
+      const detail = await configureWorkbuddy(base, key);
+      containersRepo.patch(id, { cliTool: toolId, gatewayConfigured: true, cliStatus: 'ready' });
+      logActivity('success', 'cli', `Windows 本机：${detail}`, id);
+      emit('container', { id, configured: toolId });
+      return { configured: true, detail };
+    }
     const need: EndpointProtocol = toolId === 'claude' ? 'anthropic' : toolId === 'kimi' ? 'openai' : 'responses';
     const override = overrideOf(c.modelOverrides, toolId);
     const upstream = await pickLiveUpstream(need, override);
@@ -247,20 +595,30 @@ export const windowsCliService = {
   async removeConfig(id: string, toolId: string): Promise<void> {
     if (!isLocalWindows(id)) throw new Error('不是 Windows 本机节点');
     const tool = getTool(toolId);
+
+    // WorkBuddy also owns project-level files: restore every one we rewrote, not just the user-level file
+    if (toolId === 'workbuddy') {
+      await restoreConfigByScript(WORKBUDDY_CONFIG, LOCAL_WINDOWS_KEY);
+      let restored = 0;
+      for (const project of discoverProjectConfigs()) {
+        if (await projectModelsTarget(project).restore()) restored += 1;
+      }
+      containersRepo.patch(id, { gatewayConfigured: false, cliStatus: 'installed' });
+      logActivity(
+        'warn',
+        'cli',
+        `已移除本机 WorkBuddy 的网关配置${restored ? `（含 ${restored} 个项目级文件）` : ''}`,
+        id,
+      );
+      emit('container', { id });
+      return;
+    }
+
     const rel = toolId === 'claude' ? '.claude/settings.json' : (tool?.configPath ?? '').replace(/^~\/?/, '');
     if (!rel) return;
-    const win = rel.replace(/\//g, '\\');
     // Recognize both old and new brand markers: config.toml written by old versions starts with "AI Node Manager" on the first line; new versions use "Nexus"
     const markerRe = toolId === 'claude' ? 'ANTHROPIC_BASE_URL' : 'AI Node Manager|Nexus';
-    const script = [
-      `$p = Join-Path -Path $env:USERPROFILE -ChildPath (${psLiteral(win)})`,
-      'if (-not (Test-Path $p)) { Write-Output "ANM_CLEAN_OK"; exit 0 }',
-      `if ((Get-Content $p -Raw -Encoding UTF8) -match "${markerRe}") {`,
-      '  if (Test-Path "$p.bak.anm") { Move-Item "$p.bak.anm" $p -Force } else { Remove-Item $p -Force }',
-      '}',
-      'Write-Output "ANM_CLEAN_OK"',
-    ].join('\n');
-    await powershell(script, 30000);
+    await restoreConfigByScript(rel, markerRe);
     containersRepo.patch(id, { gatewayConfigured: false, cliStatus: 'installed' });
     logActivity('warn', 'cli', `已移除本机 ${toolId} 的网关配置`, id);
     emit('container', { id });
@@ -270,6 +628,13 @@ export const windowsCliService = {
     if (!isLocalWindows(id)) throw new Error('不是 Windows 本机节点');
     const tool = getTool(toolId);
     if (!tool) throw new Error(`未知 CLI：${toolId}`);
+    if (tool.installable === false) {
+      // WorkBuddy is uninstalled through its own uninstaller; only our config rewrite is ours to remove
+      await this.removeConfig(id, toolId);
+      logActivity('warn', 'cli', `${tool.name} 由自身安装包管理，已移除网关配置`, id);
+      emit('container', { id });
+      return { output: `已移除网关配置。${tool.name} 本身请通过系统「应用和功能」卸载。` };
+    }
     await this.removeConfig(id, toolId);
     if (tool.install.manager === 'npm') {
       const r = await powershell(`npm uninstall -g ${tool.install.pkg} 2>&1 | Select-Object -Last 20`, 180000);
@@ -293,6 +658,7 @@ export const windowsCliService = {
   async installCommand(toolId: string): Promise<{ label: string; cmd: string; script: boolean }[]> {
     const tool = getTool(toolId);
     if (!tool) throw new Error(`未知 CLI：${toolId}`);
+    if (tool.installable === false) throw new Error(`${tool.name} 随自身安装包提供，Nexus 不支持一键安装`);
     const settings = loadSettings();
     const override = settings.installOverrides[toolId]?.trim();
     if (override) return [{ label: '自定义命令', cmd: override, script: false }];

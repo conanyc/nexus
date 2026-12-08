@@ -28,7 +28,7 @@ export interface AnmContainer {
   matchedBy: string | null;
   lastProbeAt: string | null;
   /** Container-level model overrides: real model names per CLI; empty means use the provider's default model */
-  modelOverrides?: Partial<Record<'claude' | 'codex' | 'kimi', string>>;
+  modelOverrides?: Partial<Record<'claude' | 'codex' | 'kimi' | 'workbuddy', string>>;
   createdAt: string;
 }
 
@@ -223,10 +223,25 @@ export interface ProbeEntry {
   };
 }
 
+/** Project-level WorkBuddy model file (one per project WorkBuddy has opened) */
+export interface WorkbuddyProjectProbe {
+  /** Project root */
+  root: string;
+  /** Data directory inside the project: .workbuddy or .codebuddy */
+  dirName: string;
+  /** Absolute path of the project's models.json */
+  file: string;
+  models: number;
+  managed: number;
+  /** File content with real Keys masked */
+  configRaw: string | null;
+}
+
 export interface ProbeResponse {
   tools: ProbeEntry[];
   primary: string | null;
   status: CliStatus;
+  workbuddyProjects?: WorkbuddyProjectProbe[];
 }
 
 export interface JobStep {
