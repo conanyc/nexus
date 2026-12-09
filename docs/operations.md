@@ -119,7 +119,8 @@ cp secret.key secret.key.bak        # 与 anm.db 必须成对备份
 | 概览显示「Docker Engine 不可用」 | Docker Desktop 是否启动；`DOCKER_HOST` 是否被改过 | 启动 Docker Desktop；或设 `DOCKER_HOST=unix:///var/run/docker.sock` 等正确值 |
 | 容器列表为空但 Docker 有容器 | 关键词不匹配 | 「容器与节点」页手动纳管，或「设置」里加关键词 |
 | 一键安装报「缺少 Node.js/npm」 | 探测行里 `npm —` | 换带 Node 的镜像；或在设置里改自定义安装命令（如 `apk add nodejs npm && npm i -g ...`） |
-| 安装失败、日志显示网络错误 | 容器能否访问 registry | 配置镜像源 / 代理，或改为离线安装（覆盖 installOverrides） |
+| 安装失败、日志显示网络错误 | 容器能否访问 registry；安装步骤里「选择安装源」那行会列出官方源与镜像的状态码/耗时 | 一键安装已自动按探测结果换源（官方 → 镜像 → 临时改 npm 源的镜像 → 官方原生脚本），并在每次重试前清理上次中断的残留。仍失败时按报错里给出的手工命令执行，或改为离线安装（覆盖 installOverrides） |
+| 上次安装到一半超时，重试报 "ENOTEMPTY" / "EEXIST" | 全局前缀里留了半成品与 `.staging` | 现在的重试会自动清理；也可手工 `npm cache verify` 后删掉全局前缀下该包目录再装 |
 | 容器内 `claude` 仍连官方端点 | 环境变量只在**新会话**生效 | `docker exec` 重新进入容器；确认 `~/.bashrc` 有 `# >>> ai-node-manager >>>` 区块 |
 | 「容器内自检连通性」不可达 | `publicHost` 是否正确；防火墙 | Docker Desktop 用 `host.docker.internal`；Linux 改宿主机 IP 或加 host-gateway |
 | 网关返回 401 `invalid_api_key` | 虚拟 Key 与容器是否匹配 | 在「网关」页复制该容器的虚拟 Key 重新配置 |
@@ -132,7 +133,7 @@ cp secret.key secret.key.bak        # 与 anm.db 必须成对备份
 | 上游 404 `page not found` / `404 page not found` | 路径拼错：厂商的 OpenAI 兼容路径不一定带 `/v1` | 千帆的套餐地址（`/v2/coding`、`/v2/tokenplan/personal`）**不带 v1**，Anthropic 路径**带 v1**。内置预设已按官方文档配好，`npm test` 有 14 条 URL 拼装断言可核对 |
 | 上游 404 `/v1/responses` | 该厂商没有 Responses API | 同上，换支持 Responses 的厂商，或用 `/openai/v1` 端点 |
 | 用量页无数据 | 请求没经过网关 / 时间范围不对 | 用概览页「生成演示流量」验证链路；或确认 CLI 用的是注入的 base URL |
-| `npm install` 卡住不动 | 网络到 registry 慢 | 配国内镜像；或 `npm i --registry=...` |
+| `npm install` 卡住不动 | 网络到 registry 慢 | 一键安装会先探测再选源，并给每条 npm 命令加 `--fetch-timeout=60000 --fetch-retries=1`；手工执行时用 `npm i --registry=https://registry.npmmirror.com` |
 | Docker CLI 卡住但页面正常 | Docker Desktop 容器生命周期接口阻塞（读接口正常） | 重启 Docker Desktop；本应用走 Engine API，不受 CLI 阻塞影响 |
 | 端口占用 | 8789 / 8899 被占 | 改 `settings.json` 的 `apiPort` / `gatewayPort` 后重启 |
 

@@ -30,6 +30,7 @@ export const CLI_TOOLS: AICLITool[] = [
     mirrorRegistry: 'https://registry.npmmirror.com',
     // Last resort when the whole npm route fails (no network / permissions / dependency tree): the official native install script, which bundles the binary and needs no Node
     fallbackCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
+    fallbackCommandWindows: 'irm https://claude.ai/install.ps1 | iex',
     configType: 'env',
     // Claude Code reads the env and first-run switches in settings.json:
     // without it, the first `claude` run gets stuck in the interactive onboarding for "theme / login method"
@@ -54,6 +55,8 @@ export const CLI_TOOLS: AICLITool[] = [
     requiresRuntime: 'node',
     minRuntime: '22',
     verifyCommand: 'codex --version',
+    // Same npm-registry problem as Claude Code: metadata answers, tarballs crawl (see npm-source.ts)
+    mirrorRegistry: 'https://registry.npmmirror.com',
     docsUrl: 'https://github.com/openai/codex',
   },
   {

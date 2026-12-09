@@ -23,6 +23,19 @@ import {
 } from './catalog.ts';
 import type { ProbeResult } from './catalog.ts';
 import { ensureNode, ensurePython } from './runtime.ts';
+import {
+  NPM_OFFICIAL_REGISTRY,
+  buildNpmAttempts,
+  buildRegistryProbeScript,
+  formatMs,
+  npmCleanupScript,
+  npmFailureHint,
+  npmPackumentUrl,
+  parseRegistryProbeOutput,
+  pickNpmSource,
+  tempUserconfigPreludePosix,
+  type NpmAttempt,
+} from './npm-source.ts';
 import { findModelOwner, overrideOf, providerDefaultModel } from './model-choice.ts';
 import { isLocalWindows, localGatewayBase } from '../nodes/local-windows.ts';
 import { windowsCliService } from './windows-service.ts';
@@ -637,16 +650,12 @@ export async function installCli(containerId: string, toolId: string): Promise<J
       const already = preProbe.installed;
       finish(checkStep, 'success', already ? `已存在 ${preProbe.binPath}` : '未安装，开始安装');
 
-      /* ---- 4. Install: default registry → domestic mirror → official native script, auto-retry each in turn ---- */
+      /* ---- 4. Install: official registry → domestic mirror (two flavours) → official native script ---- */
       const cmd = pipCommand ?? installCmd;
       if (already) {
         const skipStep = begin('安装 CLI');
         finish(skipStep, 'skipped', `已安装 ${preProbe.binPath}，跳过（如需升级点「重新安装」）`);
       } else {
-        // Candidate install methods: official registry → domestic mirror → official native script, auto-retry each in turn.
-        // The official registry was tested to work (around 5 minutes), so it is first by default; the mirror is moved up only when the official registry is unreachable,
-        // to avoid wasting a timeout on domestic networks.
-        // When the user customized the install command, do not fall back to the official script, so as not to bypass the offline source they specified.
         // Platform pruning args must use the npm version *after auto-install*: if the container had no Node initially,
         // the Node 22 just installed above ships with npm 10+, which understands --os/--cpu/--libc
         const npmExtra =
@@ -654,35 +663,42 @@ export async function installCli(containerId: string, toolId: string): Promise<J
             ? `${npmPlatformArgs(preProbe.runtimeVersions.npm, preProbe.host.arch, preProbe.host.libc)} --no-audit --no-fund`
             : '';
         const baseCmd = `${cmd}${npmExtra}`;
-        const attempts: { label: string; cmd: string }[] = [
-          { label: tool.install.manager === 'npm' ? 'npm 官方源' : '默认方式', cmd: baseCmd },
-        ];
-        if (tool.install.manager === 'npm' && tool.mirrorRegistry && !/--registry[= ]/.test(baseCmd)) {
-          const host = tool.mirrorRegistry.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-          attempts.push({ label: `国内镜像 ${host}`, cmd: `${baseCmd} --registry=${tool.mirrorRegistry}` });
-        }
-        if (tool.fallbackCommand && !override) {
-          attempts.push({ label: '官方原生脚本', cmd: tool.fallbackCommand });
-        }
+        // An override command usually points at an offline source the user chose; do not reroute it to our mirror list
+        const mirror =
+          tool.install.manager === 'npm' && (!override || staleKimi) && !/--registry[= ]/.test(baseCmd)
+            ? tool.mirrorRegistry ?? null
+            : null;
 
-        // Move the mirror to the first position when the official registry is unreachable (intranet / blocked)
-        if (tool.install.manager === 'npm' && attempts.length > 1) {
+        // Probe with real package metadata: registry.npmjs.org's root path answers from a CDN edge even when
+        // tarballs crawl, so "root reachable" says nothing about whether the install will finish tonight.
+        let mirrorFirst = false;
+        if (mirror) {
           const srcStep = begin('选择安装源');
           const probe = await sh(
             containerId,
-            'curl -m 8 -s -o /dev/null -w "%{http_code}" https://registry.npmjs.org/ 2>/dev/null || echo 000',
-            20000,
+            buildRegistryProbeScript(
+              npmPackumentUrl(NPM_OFFICIAL_REGISTRY, tool.install.pkg),
+              npmPackumentUrl(mirror, tool.install.pkg),
+            ),
+            45000,
           );
-          const code = probe.output.trim().slice(-3) || '000';
-          const officialOk = /^[23]\d\d$/.test(code);
-          if (officialOk) {
-            finish(srcStep, 'success', `官方源可达（HTTP ${code}），优先用 npm 官方源`);
-          } else {
-            const alt = attempts.splice(1, 1)[0];
-            attempts.unshift(alt);
-            finish(srcStep, 'success', `官方源不可达（HTTP ${code}），优先用${alt.label}`);
-          }
+          const samples = parseRegistryProbeOutput(probe.output);
+          const pick = pickNpmSource(samples.official, samples.mirror);
+          mirrorFirst = pick.mirrorFirst;
+          finish(
+            srcStep,
+            'success',
+            `官方 ${samples.official.code}/${formatMs(samples.official.ms)} · 镜像 ${samples.mirror.code}/${formatMs(samples.mirror.ms)} → ${pick.reason}`,
+          );
         }
+
+        const attempts: NpmAttempt[] = buildNpmAttempts({
+          baseCmd,
+          mirrorRegistry: mirror,
+          mirrorFirst,
+          officialLabel: tool.install.manager === 'npm' ? 'npm 官方源' : '默认方式',
+          fallbackCommand: tool.fallbackCommand && !override ? tool.fallbackCommand : null,
+        });
 
         // npm's global prefix may point to its bundled node directory (not on PATH), so add a layer of symlinks after install
         // to ensure the commands are directly available in a fresh shell
@@ -700,23 +716,29 @@ export async function installCli(containerId: string, toolId: string): Promise<J
                 'hash -r 2>/dev/null || true',
               ].join('\n')
             : 'true';
-        const installScriptOf = (one: string): string =>
-          [
+        const installScriptOf = (a: NpmAttempt): string => {
+          const tmpRc = '/tmp/anm-npmrc-$$';
+          const prelude = a.pinRegistry ? tempUserconfigPreludePosix(a.pinRegistry, tmpRc) : [];
+          const one = a.pinRegistry ? `${a.cmd} --userconfig="$ANM_TMPRC"` : a.cmd;
+          return [
+            ...prelude,
             `${one} > /tmp/anm-install.log 2>&1`,
             'ANM_RC=$?',
             'tail -40 /tmp/anm-install.log',
             linkScript,
             'rm -f /tmp/anm-install.log',
+            ...(a.pinRegistry ? [`rm -f "$ANM_TMPRC"`] : []),
             // Exit with the original exit code to avoid it being overwritten by subsequent commands
             'exit $ANM_RC',
           ].join('\n');
+        };
 
         let installedOk = false;
         let lastErr = '';
         for (let i = 0; i < attempts.length; i++) {
           const a = attempts[i];
           // Script-based routes depend on curl; skip this route if the container lacks it, instead of waiting for a timeout
-          if (/curl\s+-/.test(a.cmd)) {
+          if (a.script || /curl\s+-/.test(a.cmd)) {
             const dl = await sh(containerId, 'command -v curl >/dev/null 2>&1 && echo yes || echo no', 15000);
             if (!dl.output.includes('yes')) {
               const skip = begin(`安装 CLI · ${a.label}`, a.cmd);
@@ -724,8 +746,18 @@ export async function installCli(containerId: string, toolId: string): Promise<J
               continue;
             }
           }
-          const step = begin(attempts.length > 1 ? `安装 CLI · ${a.label}` : '安装 CLI', a.cmd);
-          const install = await sh(containerId, installScriptOf(a.cmd), 900000);
+          // A failed attempt leaves a half-written tree behind (.staging, partial package dir); retrying on top of it
+          // ends in ENOTEMPTY / EEXIST, which is exactly why the second attempt used to fail as well.
+          if (i > 0 && tool.install.manager === 'npm') {
+            const cleanStep = begin('清理上次中断的残留');
+            const clean = await sh(containerId, npmCleanupScript(tool.install.pkg), 60000);
+            finish(cleanStep, clean.exitCode === 0 ? 'success' : 'skipped', 'node_modules/.staging 与半成品包目录');
+          }
+          const step = begin(
+            attempts.length > 1 ? `安装 CLI · ${a.label}` : '安装 CLI',
+            a.pinRegistry ? `${a.cmd}（临时 userconfig 指向镜像，不改用户 npm 配置）` : a.cmd,
+          );
+          const install = await sh(containerId, installScriptOf(a), 900000);
           job.output = install.output;
           if (install.exitCode === 0) {
             finish(step, 'success', i === 0 ? '安装完成' : `${a.label} 安装成功`);
@@ -739,7 +771,11 @@ export async function installCli(containerId: string, toolId: string): Promise<J
             `退出码 ${install.exitCode}${i + 1 < attempts.length ? '，自动换下一种方式重试' : ''}`,
           );
         }
-        if (!installedOk) throw new Error(`安装命令失败：${lastErr.slice(-500)}`);
+        if (!installedOk) {
+          const hint =
+            tool.install.manager === 'npm' && mirror ? `\n${npmFailureHint(tool.install.pkg, mirror)}` : '';
+          throw new Error(`安装命令失败：${lastErr.slice(-500)}${hint}`);
+        }
       }
 
       /* ---- 5. Inject gateway config ---- */

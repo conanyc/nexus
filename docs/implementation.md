@@ -57,7 +57,7 @@
 
 三个 CLI 的安装方式各不相同：
 
-- **Claude Code**：`npm install -g @anthropic-ai/claude-code`，需要 Node ≥ 18。一键安装会自动：检测/补齐 Node → 选安装源（官方源不可达时切 `registry.npmmirror.com`）→ 按当前架构裁剪平台包（`--os=linux --cpu=x64 --libc=glibc`；不裁剪会把 darwin/win32 二进制全下一遍，600MB+、5 分钟以上，裁剪后约 235MB、十几秒）→ 合并写入 `~/.claude/settings.json`（`hasCompletedOnboarding` 与 `env` 一起写，跳过首启引导）。网关地址/Key 只写 settings.json、不写 `~/.bashrc`；另写一个独立块 `export CLAUDE_CODE_AUTO_MODE_SERVER=0`，关闭经网关中转时不可用的 auto mode 服务端安全检查（同一开关也写进 settings.json 的 env 作非交互兜底），历史遗留网关块自动清除。最后 `claude --version` 校验。npm 整条路失败时退回官方原生脚本 `curl -fsSL https://claude.ai/install.sh | bash`。
+- **Claude Code**：`npm install -g @anthropic-ai/claude-code`，需要 Node ≥ 18。一键安装会自动：检测/补齐 Node → 探测安装源 → 按当前架构裁剪平台包（`--os=linux --cpu=x64 --libc=glibc`；不裁剪会把 darwin/win32 二进制全下一遍，600MB+、5 分钟以上，裁剪后约 235MB、十几秒）→ 合并写入 `~/.claude/settings.json`（`hasCompletedOnboarding` 与 `env` 一起写，跳过首启引导）。网关地址/Key 只写 settings.json、不写 `~/.bashrc`；另写一个独立块 `export CLAUDE_CODE_AUTO_MODE_SERVER=0`，关闭经网关中转时不可用的 auto mode 服务端安全检查（同一开关也写进 settings.json 的 env 作非交互兜底），历史遗留网关块自动清除。最后 `claude --version` 校验。npm 整条路失败时退回官方原生脚本 `curl -fsSL https://claude.ai/install.sh | bash`（Windows 本机用 `irm https://claude.ai/install.ps1 | iex`）。
 - **Codex CLI**：`npm install -g @openai/codex`，需要 Node ≥ 22，配置写 `~/.codex/config.toml`（`wire_api = "responses"` → 网关 `/codex/v1`）。
 - **Kimi Code CLI**：官方已归档 PyPI 上的 `kimi-cli`（summary 明写 no longer maintained，且要求 Python ≥ 3.12，基础镜像的 3.10 装不上）。现役版本是单二进制分发：`curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash`，装到 `~/.kimi-code/bin`，不需要容器内有 Node 或 Python。它不读 `OPENAI_BASE_URL` 之类的环境变量，只能写 `~/.kimi-code/config.toml`（`type = "openai"` + `base_url` + `api_key`），所以配置写进该文件。
 
@@ -78,6 +78,17 @@ WorkBuddy 的模型配置不是「一条 base + 一个 Key」，而是 `~/.workb
 - 项目级文件由 Node 直接读写（绝对路径，不经过命令行通道），备份落在 Nexus 数据目录 `backups/workbuddy/<sha1>.json` 并按路径自描述，因此不会在用户仓库里留下 `.bak.anm`；移除配置时用户级与项目级一并逐字节还原。重复写入不覆盖已有备份，识别出备份本身是我们写出的内容时会清掉。
 - 探测结果新增 `workbuddyProjects`（工程根、目录名、文件路径、条目数、已纳管数、脱敏原文），卡片按工程逐条展示；只有项目级文件、没有用户级文件时，卡片仍视为「已发现」，可直接接入。
 - Windows 本机通道补了两处：配置读取改为 base64 读取文件字节（避免中文被 OEM 代码页破坏）；命令前置 `$ProgressPreference='SilentlyContinue'` 与 UTF-8 输出编码（避免进度记录 CLIXML 混入配置内容）。
+
+### 9.2 npm 安装源探测与失败重试（2026-12）
+
+国内网络装 Claude Code（Codex 同为 npm 分发，问题一样）的失败不是「连不上 registry.npmjs.org」，而是「元数据能拿、tarball 极慢」：npm 单请求默认超时 5 分钟、重试 2 次，一条死连接就能把 900s 的任务超时吃满；任务被杀后 `node_modules/.staging` 与写了一半的包目录留在全局前缀里，下一次换镜像重试反而撞 `ENOTEMPTY`/`EEXIST`，于是两次都失败。用户实测有效的手工做法是临时 `npm config set registry <镜像>` 再装完改回来。`npm-source.ts` 把这套做法固化下来，容器与本机共用：
+
+- 用**真实包元数据**探测，不用 registry 根路径：`/` 由 CDN 边缘节点回答，通了不代表能装。探测 URL 形如 `https://registry.npmjs.org/@anthropic-ai%2fclaude-code`（scope 的 `/` 必须编码），记录状态码与耗时；curl 优先，wget / Invoke-WebRequest 兜底，同时用 `--speed-limit/--speed-time` 掐掉「有连接但没流量」的挂死请求。
+- 排序规则：官方源不可达 → 先镜像；官方源耗时超过 `max(1.5s, 镜像×2)` → 先镜像；其余仍先官方源（镜像同步有延迟，网络好的时候没必要绕路）。实测同一台机器官方源 5.0–8.0s、镜像 0.7–1.7s，正好落在「先镜像」一侧。
+- 每条 npm 命令补 `--fetch-retries=1 --fetch-timeout=60000`：坏网络下 1 分钟内失败换源，而不是耗到任务超时。
+- 路线顺序：官方源 → 镜像（`--registry`）→ 镜像（临时 userconfig）→ 官方原生脚本（容器 `install.sh`，本机 `install.ps1`）。第三条是把用户 `~/.npmrc` 里除 `registry` 之外的配置（代理、私有源鉴权）原样复制到临时文件、追加镜像 `registry` 后用 `--userconfig` 指定，装完即删；等价于手工改配置再改回来，但绝不落盘到用户全局配置。
+- 重试前先清理上次中断的残留：删全局前缀下本包的目录、同 scope 的平台子包与 `.staging`，只动本次要装的包。
+- 全部路线失败时，错误信息里直接给出用户实测有效的手工命令（含改回官方源那一行）。
 
 ## 10. 依赖自动补齐
 

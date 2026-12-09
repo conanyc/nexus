@@ -24,6 +24,18 @@ import {
   powershell,
   LOCAL_WINDOWS_KEY,
 } from '../nodes/local-windows.ts';
+import {
+  NPM_OFFICIAL_REGISTRY,
+  buildNpmAttempts,
+  buildRegistryProbeScriptWindows,
+  npmCleanupPowerShell,
+  npmPackumentUrl,
+  parseRegistryProbeOutput,
+  pickNpmSource,
+  wrapWithTempUserconfigPowerShell,
+  type NpmAttempt,
+  type RegistrySample,
+} from './npm-source.ts';
 import { containersRepo, virtualKeyFor } from '../store/containers.repo.ts';
 import {
   baseUrlVariants,
@@ -654,31 +666,62 @@ export const windowsCliService = {
    * Official Windows routes:
    *   Claude / Codex → npm (Node installed by the caller if missing)
    *   Kimi          → irm https://code.kimi.com/kimi-code/install.ps1 | iex
+   *
+   * npm routes follow the same order as the container path (see npm-source.ts): official → mirror → mirror
+   * pinned through a throwaway userconfig → official native script.
    */
-  async installCommand(toolId: string): Promise<{ label: string; cmd: string; script: boolean }[]> {
+  async installCommand(toolId: string, mirrorFirst = false): Promise<NpmAttempt[]> {
     const tool = getTool(toolId);
     if (!tool) throw new Error(`未知 CLI：${toolId}`);
     if (tool.installable === false) throw new Error(`${tool.name} 随自身安装包提供，Nexus 不支持一键安装`);
     const settings = loadSettings();
     const override = settings.installOverrides[toolId]?.trim();
-    if (override) return [{ label: '自定义命令', cmd: override, script: false }];
+    if (override) return [{ label: '自定义命令', cmd: override }];
     if (tool.install.manager === 'npm') {
-      const mirror = tool.mirrorRegistry;
-      return [
-        { label: 'npm 官方源', cmd: tool.install.command, script: false },
-        ...(mirror ? [{ label: '国内镜像', cmd: `${tool.install.command} --registry=${mirror}`, script: false }] : []),
-      ];
+      return buildNpmAttempts({
+        // --no-audit / --no-fund: the audit report is an extra round trip and on a bad link it alone can hang for minutes
+        baseCmd: `${tool.install.command} --no-audit --no-fund`,
+        mirrorRegistry: tool.mirrorRegistry ?? null,
+        mirrorFirst,
+        fallbackCommand: tool.fallbackCommandWindows ?? null,
+      });
     }
     // Official Kimi PowerShell install script (tested to support PowerShell 5.1+)
     return [{ label: '官方脚本', cmd: 'irm https://code.kimi.com/kimi-code/install.ps1 | iex', script: true }];
   },
 
-  async runInstall(cmd: string, timeoutMs = 900000): Promise<{ exitCode: number; output: string }> {
+  /** Probe both registries with real package metadata (a CDN edge answering `/` proves nothing about tarballs) */
+  async probeNpmSources(pkg: string, mirror: string): Promise<{
+    official: RegistrySample;
+    mirror: RegistrySample;
+    pick: { mirrorFirst: boolean; reason: string };
+  }> {
+    const r = await powershell(
+      buildRegistryProbeScriptWindows(npmPackumentUrl(NPM_OFFICIAL_REGISTRY, pkg), npmPackumentUrl(mirror, pkg)),
+      45000,
+    );
+    const samples = parseRegistryProbeOutput(r.output);
+    return { ...samples, pick: pickNpmSource(samples.official, samples.mirror) };
+  },
+
+  /** Remove a half-written global install left by an interrupted npm run (otherwise the retry hits ENOTEMPTY) */
+  async cleanPartialInstall(pkg: string): Promise<{ exitCode: number; output: string }> {
+    return powershell(npmCleanupPowerShell(pkg), 60000);
+  },
+
+  async runInstall(
+    cmd: string,
+    timeoutMs = 900000,
+    opts: { pinRegistry?: string } = {},
+  ): Promise<{ exitCode: number; output: string }> {
+    // A pinned registry is the "npm config set registry <mirror>" recipe, scoped to this single command:
+    // a throwaway userconfig carries the user's other npmrc settings plus our registry, so ~/.npmrc is never touched
+    const body = opts.pinRegistry ? wrapWithTempUserconfigPowerShell(cmd, opts.pinRegistry) : cmd;
     return powershell(
       [
         '$ErrorActionPreference = "Continue"',
         '$global:LASTEXITCODE = 0',
-        cmd,
+        body,
         'exit $LASTEXITCODE',
       ].join('\n'),
       timeoutMs,

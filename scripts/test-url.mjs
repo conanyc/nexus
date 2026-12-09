@@ -72,6 +72,24 @@ import {
   workbuddyGatewayUrl,
 } from '../server/src/cli/workbuddy.ts';
 import { resolveRoute } from '../server/src/gateway/routes.ts';
+import {
+  NPM_OFFICIAL_REGISTRY,
+  buildNpmAttempts,
+  buildRegistryProbeScript,
+  formatMs,
+  npmCleanupPowerShell,
+  npmCleanupScript,
+  npmFailureHint,
+  npmPackumentUrl,
+  parseRegistryProbeOutput,
+  parseRegistrySample,
+  pickNpmSource,
+  registryUsable,
+  splitNpmPackage,
+  tempUserconfigPreludePosix,
+  withNpmFastFail,
+  wrapWithTempUserconfigPowerShell,
+} from '../server/src/cli/npm-source.ts';
 
 let pass = 0;
 let fail = 0;
@@ -281,6 +299,8 @@ const base = 'http://host.docker.internal:8899';
 const codexCfg = `base_url = "${base}/codex/v1"\nenv_key = "ANM_API_KEY"\n`;
 eq(parseProbe(getTool('codex'), '', codexCfg, base).configMatchesGateway, true, 'Codex 用 env_key 也算已接网关');
 eq(parseProbe(getTool('codex'), '', codexCfg, '').configMatchesGateway, false, '网关地址为空时不能判为已接');
+eq(getTool('codex').mirrorRegistry, 'https://registry.npmmirror.com', 'Codex 也是 npm 分发，同样配了镜像源');
+eq(getTool('codex').fallbackCommand, undefined, 'Codex 没有官方原生脚本兜底（npm 之外没别的分发）');
 eq(parseProbe(kimi, '', kimiToml, base).configMatchesGateway, true, 'Kimi config.toml 被识别为已接网关');
 eq(parseProbe(kimi, '', kimiConfig('http://other:1', 'nm_x'), base).configMatchesGateway, false, '地址不符不能判为已接');
 
@@ -355,6 +375,91 @@ eq(npmPlatformArgs('10.8.2', 'x86_64', 'glibc'), ' --os=linux --cpu=x64 --libc=g
 eq(npmPlatformArgs('10.8.2', 'aarch64', 'musl'), ' --os=linux --cpu=arm64 --libc=musl', 'arm64 + musl 正确映射');
 eq(npmPlatformArgs('9.6.7', 'x86_64', 'glibc'), '', 'npm 9 不认识这些参数，不能传');
 eq(npmPlatformArgs('10.8.2', null, 'glibc'), '', '架构未知时不裁剪');
+
+console.log('npm 安装源选择（坏网络下先走镜像，重试前清残留）');
+// 探测样本：curl -w "%{http_code} %{time_total}" 的输出
+eq(parseRegistrySample('200 0.412').ms, 412, '耗时秒数换算成毫秒');
+eq(parseRegistrySample('200 0.412').code, '200', '状态码原样保留');
+eq(parseRegistrySample('000 0').ms, 0, '连不上时耗时为 0');
+eq(parseRegistrySample('').code, '000', '没有输出视为不可用');
+eq(parseRegistrySample('200 1.5').ms, 1500, '1.5s → 1500ms');
+eq(parseRegistrySample('000 8.001\n000 0').ms, 8001, '多行输出取第一行合法样本');
+eq(parseRegistrySample('  \n 200 0.5 \n').ms, 500, '忽略空行与首尾空白');
+eq(formatMs(412), '412ms', '毫秒显示');
+eq(formatMs(1500), '1.5s', '秒级显示');
+eq(registryUsable({ code: '200', ms: 20 }), true, '2xx 且测到耗时才算可用');
+eq(registryUsable({ code: '000', ms: 0 }), false, '超时不可用');
+eq(registryUsable({ code: '404', ms: 30 }), false, '404 不可用');
+
+eq(pickNpmSource({ code: '200', ms: 200 }, { code: '200', ms: 100 }).mirrorFirst, false, '官方源不慢时不绕镜像');
+eq(pickNpmSource({ code: '200', ms: 4000 }, { code: '200', ms: 200 }).mirrorFirst, true, '官方源慢一个数量级时先走镜像');
+eq(pickNpmSource({ code: '000', ms: 0 }, { code: '200', ms: 300 }).mirrorFirst, true, '官方源不可达时先走镜像');
+eq(pickNpmSource({ code: '000', ms: 0 }, { code: '200', ms: 300 }).reason.includes('官方源不可达'), true, '不可达原因写清楚');
+eq(pickNpmSource({ code: '200', ms: 3000 }, { code: '000', ms: 0 }).mirrorFirst, false, '镜像不可用时仍先试官方源');
+eq(pickNpmSource({ code: '200', ms: 3000 }, null).mirrorFirst, false, '没配镜像就只走官方源');
+eq(pickNpmSource({ code: '200', ms: 1600 }, { code: '200', ms: 900 }).mirrorFirst, false, '只慢一点、未过水位线时不折腾');
+
+eq(npmPackumentUrl('https://registry.npmjs.org', '@anthropic-ai/claude-code'), 'https://registry.npmjs.org/@anthropic-ai%2fclaude-code', 'scope 斜杠必须编码');
+eq(npmPackumentUrl('https://registry.npmmirror.com/', 'codex'), 'https://registry.npmmirror.com/codex', '尾部斜杠不重复');
+const regProbe = buildRegistryProbeScript('https://a/x', 'https://b/x');
+eq(regProbe.includes('ANM_REG_OFF=') && regProbe.includes('ANM_REG_MIR='), true, '两个源都探测');
+eq(regProbe.includes('curl') && regProbe.includes('wget'), true, 'curl 优先、wget 兜底');
+const probedOut = parseRegistryProbeOutput('noise\nANM_REG_OFF=200 0.900\nANM_REG_MIR=200 0.120\n');
+eq(probedOut.official.ms, 900, '解析官方源耗时');
+eq(probedOut.mirror.ms, 120, '解析镜像耗时');
+
+const fastFail = withNpmFastFail('npm install -g @anthropic-ai/claude-code');
+eq(fastFail.includes('--fetch-timeout=60000'), true, '加单请求超时，否则一条死连接吃掉整个任务超时');
+eq(fastFail.includes('--fetch-retries=1'), true, '减少默认的 3 次重试');
+eq(withNpmFastFail(fastFail).includes('--fetch-timeout=60000'), true, '重复调用不叠加参数');
+eq(withNpmFastFail('curl -fsSL https://claude.ai/install.sh | bash').includes('--fetch'), false, '脚本路线不加 npm 参数');
+
+const plan = buildNpmAttempts({
+  baseCmd: 'npm install -g @anthropic-ai/claude-code',
+  mirrorRegistry: 'https://registry.npmmirror.com',
+  fallbackCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
+});
+eq(plan.length, 4, '官方 → 镜像 → 镜像改配置 → 原生脚本');
+eq(plan[0].label, 'npm 官方源', '默认先官方源');
+eq(plan[0].cmd.includes('--fetch-timeout=60000'), true, '每条 npm 路线都带快速失败参数');
+eq(plan[1].cmd.includes('--registry=https://registry.npmmirror.com'), true, '第二条用 --registry 切镜像');
+eq(plan[2].pinRegistry, 'https://registry.npmmirror.com', '第三条用临时 userconfig 钉住镜像');
+eq(plan[2].cmd.includes('--registry='), false, '临时 userconfig 路线不重复传 --registry');
+eq(plan[3].script, true, '原生脚本路线标记为脚本类');
+const mirrorPlan = buildNpmAttempts({
+  baseCmd: 'npm install -g @anthropic-ai/claude-code',
+  mirrorRegistry: 'https://registry.npmmirror.com',
+  mirrorFirst: true,
+  fallbackCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
+});
+eq(mirrorPlan[0].label.startsWith('国内镜像'), true, '官方源慢时镜像提前');
+eq(mirrorPlan[2].label, 'npm 官方源', '官方源退到其后仍保留（镜像装不上还有一次机会）');
+const soloPlan = buildNpmAttempts({ baseCmd: 'npm install -g @openai/codex' });
+eq(soloPlan.length, 1, '没有镜像/兜底时只有一条路线');
+
+const cleanSh = npmCleanupScript('@anthropic-ai/claude-code');
+eq(cleanSh.includes('npm root -g'), true, '按全局前缀定位');
+eq(cleanSh.includes('claude-code"') && cleanSh.includes('claude-code-*'), true, '包目录与平台子包都清');
+eq(cleanSh.includes('.staging/@anthropic-ai'), true, '.staging 残留会让重试撞 ENOTEMPTY');
+const cleanPs = npmCleanupPowerShell('@anthropic-ai/claude-code');
+eq(cleanPs.includes('npm root -g') && cleanPs.includes('Remove-Item'), true, 'Windows 侧同样清理');
+eq(cleanPs.includes('@anthropic-ai'), true, 'Windows 侧定位到 scope 目录');
+
+eq(splitNpmPackage('@anthropic-ai/claude-code').name, 'claude-code', '拆出包名');
+eq(splitNpmPackage('codex').scope, '', '无 scope 时为空');
+
+const prelude = tempUserconfigPreludePosix('https://registry.npmmirror.com', '/tmp/anm-npmrc-$$').join('\n');
+eq(prelude.includes("grep -v -i"), true, '保留用户 npmrc 的其它配置（代理/私有源鉴权）');
+eq(prelude.includes('registry=https://registry.npmmirror.com'), true, '临时 npmrc 里钉住镜像');
+eq(prelude.includes('> "$ANM_TMPRC"'), true, '写到临时文件，不碰 ~/.npmrc');
+const psTemp = wrapWithTempUserconfigPowerShell('npm install -g @anthropic-ai/claude-code', 'https://registry.npmmirror.com');
+eq(psTemp.includes('"--userconfig=$tmp"'), true, 'Windows 用 --userconfig 生效');
+eq(psTemp.includes('Remove-Item -LiteralPath $tmp'), true, '装完删掉临时 npmrc');
+eq(psTemp.includes('Set-Content -LiteralPath $tmp'), true, '临时 npmrc 由当前用户 npmrc 派生');
+const hint = npmFailureHint('@anthropic-ai/claude-code', 'https://registry.npmmirror.com');
+eq(hint.includes('npm config set registry https://registry.npmmirror.com'), true, '全失败时给出用户实测有效的手工命令');
+eq(hint.includes('npm config set registry https://registry.npmjs.org'), true, '并提醒把源改回去');
+eq(String(getTool('claude').fallbackCommandWindows ?? '').includes('install.ps1'), true, 'Windows 兜底用 PowerShell 原生脚本');
 
 console.log('上游健康熔断（不可用的卡降权、收到响应后恢复）');
 __resetHealthForTest();

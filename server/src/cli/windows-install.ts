@@ -5,6 +5,8 @@
 import { getTool, parseProbe, versionAtLeast } from './catalog.ts';
 import { addJob, emitJob, type Job, type JobStep } from './jobs.ts';
 import { windowsCliService, WINDOWS_PROBE_SCRIPT } from './windows-service.ts';
+import { formatMs, npmFailureHint } from './npm-source.ts';
+import { loadSettings } from '../core/config.ts';
 import { powershell } from '../nodes/local-windows.ts';
 import { logActivity, emit } from '../core/events.ts';
 import { containersRepo } from '../store/containers.repo.ts';
@@ -92,18 +94,48 @@ export async function installWindowsCli(nodeId: string, toolId: string): Promise
 
       /* 4. Install (automatically tries the next install source on failure) */
       if (!installed) {
-        const attempts = await windowsCliService.installCommand(toolId);
+        // Same reasoning as the container path: pick the source by real package-metadata latency, because
+        // npmjs.org's root answers from a CDN edge even on links where the actual tarballs crawl for minutes.
+        let mirrorFirst = false;
+        const npmTool =
+          tool.install.manager === 'npm' &&
+          !!tool.mirrorRegistry &&
+          !loadSettings().installOverrides[toolId]?.trim();
+        if (npmTool && tool.mirrorRegistry) {
+          const srcStep = begin('选择安装源');
+          const probed = await windowsCliService.probeNpmSources(tool.install.pkg, tool.mirrorRegistry);
+          mirrorFirst = probed.pick.mirrorFirst;
+          finish(
+            srcStep,
+            'success',
+            `官方 ${probed.official.code}/${formatMs(probed.official.ms)} · 镜像 ${probed.mirror.code}/${formatMs(probed.mirror.ms)} → ${probed.pick.reason}`,
+          );
+        }
+
+        const attempts = await windowsCliService.installCommand(toolId, mirrorFirst);
         for (let i = 0; i < attempts.length; i++) {
           const a = attempts[i];
-          const step = begin(`安装 CLI · ${a.label}`, a.cmd);
-          const r = await windowsCliService.runInstall(a.cmd);
+          // An interrupted npm run leaves a half-written tree; retrying on top of it fails with ENOTEMPTY / EEXIST
+          if (i > 0 && npmTool) {
+            const cleanStep = begin('清理上次中断的残留');
+            const clean = await windowsCliService.cleanPartialInstall(tool.install.pkg);
+            finish(cleanStep, clean.exitCode === 0 ? 'success' : 'skipped', '半成品包目录与 .staging');
+          }
+          const step = begin(
+            `安装 CLI · ${a.label}`,
+            a.pinRegistry ? `${a.cmd}（临时 userconfig 指向镜像，不改用户 npm 配置）` : a.cmd,
+          );
+          const r = await windowsCliService.runInstall(a.cmd, 900000, { pinRegistry: a.pinRegistry });
           job.output = r.output;
           if (r.exitCode === 0) {
             finish(step, 'success', i === 0 ? '安装完成' : `${a.label} 安装成功`);
             break;
           }
           finish(step, 'error', `退出码 ${r.exitCode}${i + 1 < attempts.length ? '，自动换下一种方式重试' : ''}`);
-          if (i === attempts.length - 1) throw new Error(`安装失败：${r.output.slice(-500)}`);
+          if (i === attempts.length - 1) {
+            const hint = npmTool && tool.mirrorRegistry ? `\n${npmFailureHint(tool.install.pkg, tool.mirrorRegistry)}` : '';
+            throw new Error(`安装失败：${r.output.slice(-500)}${hint}`);
+          }
         }
       } else {
         const skip = begin('安装 CLI');

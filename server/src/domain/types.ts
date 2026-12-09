@@ -117,11 +117,14 @@ export interface AICLITool {
   perEntryModel?: boolean;
   /**
    * Fallback mirror when npm's official registry is unreachable (for faster access in China).
-   * Only appended automatically when manager=npm and the main command doesn't specify --registry; does not modify the user's global npm config.
+   * Only appended automatically when manager=npm and the main command doesn't specify --registry.
+   * Never written into the user's global npm config: the last route pins it through a throwaway userconfig instead.
    */
   mirrorRegistry?: string;
   /** Fallback command if the primary install route fails entirely (e.g. the official native install script, which bundles its own binary and doesn't depend on Node) */
   fallbackCommand?: string;
+  /** Same fallback for the Windows host, where the shell is PowerShell rather than bash */
+  fallbackCommandWindows?: string;
   configType: 'env' | 'file';
   configPath?: string;
   /**
