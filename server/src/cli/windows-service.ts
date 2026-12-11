@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ProbeResult } from './catalog.ts';
-import { fileConfigOf, getTool, mergeClaudeSettings, parseProbe, versionAtLeast } from './catalog.ts';
+import { DSH_RUNTIME_PIN, fileConfigOf, getTool, mergeClaudeSettings, parseProbe, versionAtLeast } from './catalog.ts';
 import { findModelOwner, overrideOf, providerDefaultModel } from './model-choice.ts';
 import { CLI_TOOLS } from './catalog.ts';
 import { logActivity, emit } from '../core/events.ts';
@@ -55,24 +55,329 @@ import {
   saveProjectBackup,
 } from './workbuddy-projects.ts';
 import type { WorkbuddyProjectFile } from './workbuddy-projects.ts';
+import {
+  DSH_CRED_REL,
+  DSH_FALLBACK_MODEL,
+  DSH_HOME_LABEL,
+  DSH_MARKERS,
+  DSH_MODEL_REL_HOME,
+  DSH_NPM_PACKAGES,
+  DSH_PATCH_REL,
+  DSH_PROFILE_ARTIFACTS,
+  DSH_PROFILE_DIR,
+  DSH_SHIMS,
+  dshRouteSnippet,
+  isDshManaged,
+  mergeDshCredential,
+  mergeDshModelPin,
+  mergeDshProvider,
+  removeDshCredential,
+  removeDshModelPin,
+  removeDshProvider,
+} from './dshtui.ts';
 import type { AnmContainer, CliStatus, EndpointProtocol, ModelProvider, ProviderEndpoint } from '../domain/types.ts';
 
 /** WorkBuddy stores its custom models here; the file is watched by the client, so a rewrite takes effect immediately */
 const WORKBUDDY_CONFIG = '.workbuddy/models.json';
 
+/* ------------------------------------------------------------------ *
+ * dsh-TUI: the route lives in the profile patch layer, the key in the credential store, the pick in model.json.
+ * `$DSH_HOME` relocates the first two (default ~/.dsh); model.json stays under the user profile.
+ * ------------------------------------------------------------------ */
+
+const DSH_HOME_PS = '$dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE ".dsh" }';
+
+type DshFile = 'patch' | 'cred' | 'model';
+
+function dshPathOf(which: DshFile): string {
+  if (which === 'patch') return `(Join-Path $dshHome 'profiles\\dsh-tui\\cordis.patch.yml')`;
+  if (which === 'cred') return `(Join-Path $dshHome '.credentials.yaml')`;
+  return `(Join-Path $env:USERPROFILE '.dsh-tui\\model.json')`;
+}
+
+/** Read one of the three files as text; base64 keeps Chinese content intact across the PowerShell boundary */
+async function readDshLocal(which: DshFile): Promise<string | null> {
+  const script = [
+    '$ProgressPreference = "SilentlyContinue"',
+    DSH_HOME_PS,
+    `$p = ${dshPathOf(which)}`,
+    'if (Test-Path $p) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) }',
+  ].join('\n');
+  const r = await powershell(script, 15000);
+  const token = r.output
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && /^[A-Za-z0-9+/=]+$/.test(s))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!token) return null;
+  const text = Buffer.from(token, 'base64').toString('utf8');
+  return text.trim() ? text : null;
+}
+
+/**
+ * Write one of the three files, backing up the user's own original first.
+ *
+ * A file that already carries our marker is not the original: it is either what we wrote last time or a leftover
+ * backup of our own writing, so backing it up would restore the gateway config later instead of the user's content.
+ */
+async function writeDshLocal(which: DshFile, content: string, markerRe: string): Promise<void> {
+  const b64 = Buffer.from(content, 'utf8').toString('base64');
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$ProgressPreference = "SilentlyContinue"',
+    DSH_HOME_PS,
+    `$p = ${dshPathOf(which)}`,
+    '$dir = Split-Path $p -Parent',
+    'if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }',
+    'if (Test-Path $p) {',
+    '  $old = Get-Content $p -Raw -Encoding UTF8',
+    `  if ($old -notmatch '${markerRe}' -and -not (Test-Path "$p.bak.anm")) { Copy-Item $p "$p.bak.anm" -Force }`,
+    '  if (Test-Path "$p.bak.anm") {',
+    '    $bak = Get-Content "$p.bak.anm" -Raw -Encoding UTF8',
+    `    if ($bak -match '${markerRe}') { Remove-Item "$p.bak.anm" -Force }`,
+    '  }',
+    '}',
+    `[IO.File]::WriteAllBytes($p, [Convert]::FromBase64String('${b64}'))`,
+    'if ((Get-Item $p).Length -eq 0) { throw "写入为空" }',
+    'Write-Output "ANM_DSH_WRITE_OK"',
+  ].join('\n');
+  const r = await powershell(script, 30000);
+  if (!r.output.includes('ANM_DSH_WRITE_OK')) throw new Error(`写入 dsh-TUI 配置失败：${r.output.slice(-300)}`);
+}
+
+/**
+ * Put a file back: `next` is what our removal left behind. Null means the file only existed because of us, so the
+ * backup is restored (or the file deleted); anything else preserves edits the user made after we took over.
+ */
+async function restoreDshLocal(which: DshFile, next: string | null): Promise<void> {
+  const b64 = next === null ? '' : Buffer.from(next, 'utf8').toString('base64');
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$ProgressPreference = "SilentlyContinue"',
+    DSH_HOME_PS,
+    `$p = ${dshPathOf(which)}`,
+    'if (-not (Test-Path $p)) { Write-Output "ANM_DSH_ABSENT"; exit 0 }',
+    next === null
+      ? 'if (Test-Path "$p.bak.anm") { Move-Item "$p.bak.anm" $p -Force } else { Remove-Item $p -Force }'
+      : `[IO.File]::WriteAllBytes($p, [Convert]::FromBase64String('${b64}')); Remove-Item "$p.bak.anm" -Force -ErrorAction SilentlyContinue`,
+    'Write-Output "ANM_DSH_RESTORE_OK"',
+  ].join('\n');
+  await powershell(script, 30000);
+}
+
+/**
+ * Finalize a dsh-TUI install: make the engine resolvable and bootstrap the profile.
+ *
+ * Two things a plain `npm i -g` does not do, both observed on a real Windows box:
+ *
+ *  1. dsh-TUI resolves its `dsh` engine from PATH (cli/adapters/dsh/locate.mjs walks env.PATH). When Nexus
+ *     installs under Node 24 while the user's shell PATH carries a different Node prefix, `dsh.cmd` lands in a
+ *     directory the TUI never looks at, and every run ends in `TASK_FAILED`.
+ *  2. The global package is only a launcher; the runnable TUI lives in `$DSH_HOME/profiles/dsh-tui` and is
+ *     bootstrapped by the first `dsh-tui` run. Without that step `doctor` reports "profile: 未安装".
+ *
+ * So: prepend the npm global prefix to PATH for the lifetime of this step, make sure pnpm exists, put the engine
+ * back on a version the adapter accepts, then run `update` with the engine alignment disabled.
+ */
+async function finalizeDshInstall(): Promise<{ engineOk: boolean; profileOk: boolean; detail: string }> {
+  const script = [
+    '$ProgressPreference = "SilentlyContinue"',
+    DSH_HOME_PS,
+    '$prefix = ""',
+    'try { $g = (npm.cmd prefix -g 2>$null | Select-Object -First 1); if ($g) { $prefix = "$g".Trim() } } catch {}',
+    'if ($prefix) { $env:PATH = "$prefix;$prefix\\bin;$env:PATH" }',
+    // The process-only PATH above is not enough: the user's own shell never sees it, so `dsh-tui` typed into
+    // PowerShell still reports CommandNotFoundException (observed). Register both the npm prefix and its bin
+    // in the *user* PATH — appending, never rewriting, so nothing already there is lost.
+    '$pathDirs = @()',
+    'if ($prefix) { $pathDirs += $prefix; $pathDirs += (Join-Path $prefix "bin") }',
+    'if ($env:APPDATA) { $pathDirs += (Join-Path $env:APPDATA "npm") }',
+    '$cur = [Environment]::GetEnvironmentVariable("Path", "User")',
+    '$curParts = @($cur -split ";" | Where-Object { $_ -and $_.Trim() })',
+    '$added = @()',
+    'foreach ($d in ($pathDirs | Where-Object { $_ } | Select-Object -Unique)) {',
+    '  if (-not (Test-Path $d)) { continue }',
+    '  if ($curParts -notcontains $d) { $curParts += $d; $added += $d }',
+    '}',
+    'if ($added.Count -gt 0) { [Environment]::SetEnvironmentVariable("Path", ($curParts -join ";"), "User") }',
+    'Write-Output ("ANM_DSH_PATH_ADDED=" + ($added -join ";"))',
+    // Report (do not touch) entries that look corrupted: an existing entry with a semicolon-less join such as
+    // `…\Roaming\npmc:\Users\…` means two paths were glued together, which silently drops both from PATH.
+    // Rewriting a user PATH automatically is too destructive; the UI shows this and the user decides.
+    // Look for a drive letter glued directly onto ordinary path text (`…\npmc:\Users\…`). A path that
+    // legitimately starts with a drive letter is excluded by requiring a backslash right before it.
+    '$broken = @($curParts | Where-Object { $_ -match "\\\\[A-Za-z]:\\\\" })',
+    'if ($broken.Count -gt 0) { Write-Output ("ANM_DSH_PATH_BROKEN=" + ($broken -join " ; ")) }',
+    // Never call bare `npm` here: PowerShell resolves it to npm.ps1 first, which a restrictive
+    // ExecutionPolicy blocks — the install would silently no-op and the version check would lie
+    '$npmCmd = "npm.cmd"',
+    'if (-not (Get-Command $npmCmd -ErrorAction SilentlyContinue)) { $npmCmd = "npm" }',
+    // pnpm gates the profile bootstrap; install it here rather than failing the whole install step
+    '$pnpmOk = [bool](Get-Command pnpm -ErrorAction SilentlyContinue)',
+    'if (-not $pnpmOk) {',
+    '  try { $o = & $npmCmd install -g pnpm --no-audit --no-fund 2>&1 | Out-String; $pnpmOk = [bool](Get-Command pnpm -ErrorAction SilentlyContinue) } catch { $pnpmOk = $false }',
+    '}',
+    'Write-Output ("ANM_DSH_PNPM=" + $pnpmOk)',
+    // Keep the engine where the adapter can run it. `dsh-tui update` aligns the engine to the newest version
+    // its peerDependencies allow (0.2.2-rc.5), while its own adapter gate stops at 0.2.1-rc.5 — so the update
+    // itself breaks the next run with ADAPTER_UNAVAILABLE (reproduced end to end). With this set, update only
+    // materializes the profile and leaves the engine alone.
+    '$env:DSH_TUI_UPDATE_ENGINE = "0"',
+    // The engine bin the TUI searches for, plus the package.json that carries its version. Tracked as a
+    // {bin, manifest} pair so the version is read from the installation the bin actually belongs to,
+    // not from whichever prefix happens to be first.
+    '$pairs = @()',
+    'foreach ($d in @($prefix, (Join-Path $env:APPDATA "npm"))) {',
+    '  if (-not $d) { continue }',
+    '  $js = Join-Path $d "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"',
+    '  if (Test-Path $js) { $pairs += [pscustomobject]@{ Bin = (Join-Path $d "dsh.cmd"); Man = (Join-Path $d "node_modules\\@deepseek-ai\\dsh\\package.json") } }',
+    '}',
+    '$engine = ""',
+    'if ($pairs.Count -gt 0) { $engine = $pairs[0].Bin }',
+    'Write-Output ("ANM_DSH_ENGINE=" + $engine)',
+    // A previous `update` may already have pushed the engine past the gate; compare and put the accepted one back
+    '$engineVer = ""',
+    'if ($pairs.Count -gt 0) { try { $engineVer = (Get-Content $pairs[0].Man -Raw | ConvertFrom-Json).version } catch {} }',
+    `if ($pairs.Count -gt 0 -and $engineVer -ne "${DSH_RUNTIME_PIN}") {`,
+    `  try { & $npmCmd install -g "@deepseek-ai/dsh@${DSH_RUNTIME_PIN}" --no-audit --no-fund 2>&1 | Out-Null } catch {}`,
+    '  try { $engineVer = (Get-Content $pairs[0].Man -Raw | ConvertFrom-Json).version } catch {}',
+    '}',
+    'Write-Output ("ANM_DSH_ENGINE_FINAL=" + $engineVer)',
+    // Bootstrap the profile: `update` aligns TUI and launcher (engine deliberately excluded above)
+    '$bin = Get-Command dsh-tui -ErrorAction SilentlyContinue',
+    'if (-not $bin) { foreach ($d in @($prefix, (Join-Path $env:APPDATA "npm"))) { $c = Join-Path $d "dsh-tui.cmd"; if ($d -and (Test-Path $c)) { $bin = Get-Item $c; break } } }',
+    'if ($bin) {',
+    '  $out = & $bin.Source update 2>&1 | Out-String',
+    '  Write-Output ("ANM_DSH_UPDATE_RC=" + $LASTEXITCODE)',
+    '  Write-Output ("ANM_DSH_UPDATE_TAIL=" + (($out -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 3) -join " | "))',
+    '} else { Write-Output "ANM_DSH_UPDATE_RC=127" }',
+    'Write-Output ("ANM_DSH_PROFILE=" + (Test-Path (Join-Path $dshHome "profiles\\dsh-tui\\node_modules")))',
+  ].join('\n');
+  const r = await powershell(script, 600000);
+  const engine = /ANM_DSH_ENGINE=(.*)/.exec(r.output)?.[1]?.trim() ?? '';
+  const rc = /ANM_DSH_UPDATE_RC=(-?\d+)/.exec(r.output)?.[1] ?? '';
+  const tail = /ANM_DSH_UPDATE_TAIL=(.*)/.exec(r.output)?.[1]?.trim() ?? '';
+  // The engine version is checked against DSH_RUNTIME_PIN, and a drifted install is put back on it above.
+  // `update` itself is told to leave the engine alone (`DSH_TUI_UPDATE_ENGINE=0`) for the same reason.
+  const engineVer = /ANM_DSH_ENGINE_FINAL=(.*)/.exec(r.output)?.[1]?.trim() ?? '';
+  const pathAdded = /ANM_DSH_PATH_ADDED=(.*)/.exec(r.output)?.[1]?.trim() ?? '';
+  const pathBroken = /ANM_DSH_PATH_BROKEN=(.*)/.exec(r.output)?.[1]?.trim() ?? '';
+  const profileOk = /ANM_DSH_PROFILE=True/i.test(r.output);
+  const pnpmOk = /ANM_DSH_PNPM=True/i.test(r.output);
+  // The adapter only accepts a fixed list of engine versions; anything else fails at the first run
+  const engineOk = !!engine && engineVer === DSH_RUNTIME_PIN;
+  const parts: string[] = [];
+  parts.push(engineOk ? `引擎 ${engineVer}` : engine ? `引擎 ${engineVer || '未知'}（应为 ${DSH_RUNTIME_PIN}）` : '引擎未找到');
+  if (!pnpmOk) parts.push('pnpm 未就绪（profile 自举会失败）');
+  parts.push(profileOk ? 'profile 已就绪' : rc === '0' ? 'profile 自举后仍缺失' : `profile 自举失败（update 退出码 ${rc || '?'}）`);
+  if (tail && !profileOk) parts.push(tail);
+  if (pathAdded) parts.push(`已加入用户 PATH（${pathAdded}），重开终端后可直接运行 dsh-tui`);
+  if (pathBroken) parts.push(`用户 PATH 里有粘连条目（疑似丢分号：${pathBroken}），请在「系统属性 → 环境变量」里手工修正`);
+  return { engineOk, profileOk: profileOk && pnpmOk && engineOk, detail: parts.join(' · ') };
+}
+
+/**
+ * Build the PowerShell script that removes dsh-TUI's install artifacts, not just its config.
+ *
+ * Safety rules, learned from a real Windows box:
+ *  - `~/.dsh-tui` is left alone: session history / usage / settings live there. removeConfig already
+ *    stripped only the model fields we wrote.
+ *  - The profile directory keeps the user's cordis.patch.yml; only bootstrap artifacts are removed.
+ *  - npm global shims are removed by npm itself, but a broken/partial install can leave orphans, so the
+ *    known shim names are deleted explicitly.
+ *  - PATH entries we added are removed only when no Claude / Codex / Kimi shim remains in that directory.
+ */
+export function dshUninstallScript(): string {
+  // PowerShell array literals must be @(...); JSON.stringify produces [...], which parses as an index expression
+  const psArray = (xs: readonly string[]): string => `@(${xs.map((x) => JSON.stringify(x)).join(',')})`;
+  const artifacts = psArray(DSH_PROFILE_ARTIFACTS);
+  const shims = psArray(DSH_SHIMS);
+  const pkgs = DSH_NPM_PACKAGES.join(' ');
+  const npmCmd = 'npm.cmd';
+  return [
+    '$ProgressPreference = "SilentlyContinue"',
+    DSH_HOME_PS,
+    // 1. npm packages first — this removes their own shims and package directories
+    `$npmCmd = "${npmCmd}"`,
+    'if (-not (Get-Command $npmCmd -ErrorAction SilentlyContinue)) { $npmCmd = "npm" }',
+    `try { & $npmCmd uninstall -g ${pkgs} --no-audit --no-fund 2>&1 | Out-Null } catch {}`,
+    // 2. npm global prefix (and its default Windows location) — drop orphan shims / broken package dirs
+    '$dirs = @()',
+    `try { $g = (& $npmCmd prefix -g 2>$null | Select-Object -First 1); if ($g) { $dirs += "$g".Trim() } } catch {}`,
+    'if ($env:APPDATA) { $dirs += (Join-Path $env:APPDATA "npm") }',
+    '$dirs = @($dirs | Where-Object { $_ } | Select-Object -Unique)',
+    '$removed = @()',
+    `foreach ($d in $dirs) {`,
+    `  foreach ($s in ${shims}) {`,
+    '    $shim = Join-Path $d $s',
+    '    if (Test-Path $shim) { Remove-Item -LiteralPath $shim -Force -ErrorAction SilentlyContinue; $removed += $shim }',
+    '  }',
+    '}',
+    // 3. profile bootstrap artifacts, preserving the user's cordis patch
+    `$profile = Join-Path $dshHome "${DSH_PROFILE_DIR}"`,
+    `foreach ($a in ${artifacts}) {`,
+    '  $p = Join-Path $profile $a',
+    '  if (Test-Path $p) { Remove-Item -LiteralPath $p -Force -Recurse -ErrorAction SilentlyContinue; $removed += $p }',
+    '}',
+    'Write-Output ("ANM_DSH_REMOVED=" + ($removed -join " ; "))',
+    // 4. PATH cleanup: only entries we added AND that no other CLI still needs
+    '$cur = [Environment]::GetEnvironmentVariable("Path", "User")',
+    '$parts = @($cur -split ";" | Where-Object { $_ -and $_.Trim() })',
+    '$candidates = @($dirs)',
+    'foreach ($d in $dirs) { $candidates += (Join-Path $d "bin") }',
+    '$candidates = @($candidates | Where-Object { $_ } | Select-Object -Unique)',
+    '$kept = @()',
+    '$dropped = @()',
+    'foreach ($p in $parts) {',
+    '  $hit = $false',
+    '  foreach ($c in $candidates) { if ($p -eq $c) { $hit = $true; break } }',
+    '  if (-not $hit) { $kept += $p; continue }',
+    // A shared npm dir still hosting Claude / Codex / Kimi must stay on PATH
+    '  $busy = $false',
+    '  foreach ($cli in @("claude","codex","kimi")) {',
+    '    foreach ($ext in @("","\.cmd","\.ps1","\.exe")) {',
+    '      if (Test-Path (Join-Path $p ($cli + $ext))) { $busy = $true; break }',
+    '    }',
+    '    if ($busy) { break }',
+    '  }',
+    '  if ($busy) { $kept += $p } else { $dropped += $p }',
+    '}',
+    'if ($dropped.Count -gt 0) { [Environment]::SetEnvironmentVariable("Path", ($kept -join ";"), "User") }',
+    'Write-Output ("ANM_DSH_PATH_DROPPED=" + ($dropped -join " ; "))',
+    'Write-Output "ANM_DSH_UNINSTALL_OK"',
+  ].join('\n');
+}
+
 /** PowerShell probe script: outputs the same ANM|/ANMV|/ANMO| format as the container version's PROBE_SCRIPT */
 export const WINDOWS_PROBE_SCRIPT = [
   '$ErrorActionPreference = "SilentlyContinue"',
   'function Loc($n) { $c = Get-Command $n -ErrorAction SilentlyContinue; if ($c) { $c.Source } else { "" } }',
-  'foreach ($b in @("claude","codex","kimi","node","npm","python","python3","pip","pip3","uv","curl")) {',
+  'foreach ($b in @("claude","codex","kimi","dsh-tui","dst","node","npm","python","python3","pip","pip3","uv","curl")) {',
   '  Write-Output ("ANM|" + $b + "|" + (Loc $b))',
   '}',
   // WorkBuddy has no PATH entry of its own; what we manage is its custom model config, so that file is the probe result
   '$wb = Join-Path $env:USERPROFILE ".workbuddy\\models.json"',
   'if (Test-Path $wb) { Write-Output ("ANM|workbuddy|" + $wb) }',
   // Recognize single-binary tools installed in their own directory even when PATH has not been refreshed
-  '$homeBins = @("$env:USERPROFILE\\.claude\\local\\claude.exe", "$env:LOCALAPPDATA\\Programs\\claude\\claude.exe", "$env:USERPROFILE\\AppData\\Roaming\\npm\\claude.cmd", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.exe", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.cmd")',
+  '$homeBins = @("$env:USERPROFILE\\.claude\\local\\claude.exe", "$env:LOCALAPPDATA\\Programs\\claude\\claude.exe", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.exe", "$env:USERPROFILE\\.kimi-code\\bin\\kimi.cmd")',
   'foreach ($p in $homeBins) { if (Test-Path $p) { $n = [IO.Path]::GetFileNameWithoutExtension($p); Write-Output ("ANM|" + $n + "|" + $p) } }',
+  // npm global shims: `%APPDATA%\npm` is npm's default prefix on Windows but is frequently absent from PATH
+  // (observed: a fresh `npm i -g` succeeds while Get-Command still finds nothing, so the card reports
+  // "not installed" right after a successful install). Ask npm for the real prefix and look the CLI names
+  // up there directly — `npm prefix -g` covers custom prefixes, the two static dirs cover a missing npm.
+  '$npmDirs = @()',
+  'try { $g = (npm prefix -g 2>$null | Select-Object -First 1); if ($g) { $npmDirs += "$g".Trim() } } catch {}',
+  '$npmDirs += (Join-Path $env:APPDATA "npm")',
+  '$npmDirs += (Join-Path $env:ProgramFiles "nodejs")',
+  'foreach ($d in ($npmDirs | Where-Object { $_ } | Select-Object -Unique)) {',
+  '  if (-not (Test-Path $d)) { continue }',
+  '  foreach ($n in @("claude","codex","kimi","dsh-tui","dst","dsh")) {',
+  '    foreach ($ext in @(".cmd",".exe")) {',
+  '      $p = Join-Path $d ($n + $ext)',
+  '      if (Test-Path $p) { Write-Output ("ANM|" + $n + "|" + $p) }',
+  '    }',
+  '  }',
+  '}',
   'Write-Output ("ANMV|node|" + (node -v 2>$null))',
   'Write-Output ("ANMV|npm|" + (npm -v 2>$null))',
   'try { Write-Output ("ANMV|python3|" + (python -V 2>&1 | Out-String).Trim()) } catch {}',
@@ -178,6 +483,8 @@ async function readToolConfig(toolId: string): Promise<string | null> {
   if (toolId === 'kimi') return readConfig('.kimi-code/config.toml');
   // Real Keys in models.json must never reach the browser (the admin UI is loopback-only, but plaintext is still plaintext)
   if (toolId === 'workbuddy') return maskWorkbuddyKeys(await readConfig(WORKBUDDY_CONFIG));
+  // dsh-TUI's effective config is the provider route spliced into the user's profile patch layer
+  if (toolId === 'dsh-tui') return readDshLocal('patch');
   return null;
 }
 
@@ -509,6 +816,16 @@ export const windowsCliService = {
     return isLocalWindows(id);
   },
 
+  /**
+   * Post-install step for clients that need more than "the npm package exists".
+   * Only dsh-TUI qualifies today; other tools already resolve once npm writes their shim.
+   */
+  async finalizeInstall(toolId: string): Promise<{ ok: boolean; detail: string } | null> {
+    if (toolId !== 'dsh-tui') return null;
+    const r = await finalizeDshInstall();
+    return { ok: r.engineOk && r.profileOk, detail: r.detail };
+  },
+
   async probe(id: string): Promise<ProbeAllResult> {
     if (!isLocalWindows(id)) throw new Error('不是 Windows 本机节点');
     const c = containersRepo.get(id);
@@ -522,6 +839,12 @@ export const windowsCliService = {
     for (const tool of CLI_TOOLS) {
       const configRaw = await readToolConfig(tool.id);
       const result = parseProbe(tool, probeRes.output, configRaw, base);
+      if (tool.id === 'dsh-tui') {
+        // The patch layer references a credential by name instead of inlining the key, so the generic
+        // "base URL + nm_" test cannot apply; ask the spliced route instead
+        result.configMatchesGateway = isDshManaged(configRaw, base);
+        result.configRaw = result.configMatchesGateway ? dshRouteSnippet(configRaw) : null;
+      }
       if (tool.id === 'workbuddy') {
         workbuddyProjects = await probeWorkbuddyProjects(base, key);
         // A project-level file counts as "WorkBuddy is configured here" even without a user-level one:
@@ -567,6 +890,30 @@ export const windowsCliService = {
 
     const key = c.virtualKey ?? virtualKeyFor(id);
     const base = localGatewayBase();
+    // dsh-TUI: register a provider route, store the key it references, pin the `/model` pick — all in files the
+    // client owns and hot reloads, so no environment variable (and no terminal restart) is involved
+    if (toolId === 'dsh-tui') {
+      const override = overrideOf(c.modelOverrides, toolId);
+      const upstream = await pickLiveUpstream('openai', override);
+      const model = override ?? upstream?.model ?? DSH_FALLBACK_MODEL;
+      const merged = mergeDshProvider(await readDshLocal('patch'), base, [model]);
+      await writeDshLocal('patch', merged.content, DSH_MARKERS.patch);
+      await writeDshLocal('cred', mergeDshCredential(await readDshLocal('cred'), key), DSH_MARKERS.credentials);
+      await writeDshLocal('model', mergeDshModelPin(await readDshLocal('model'), model), DSH_MARKERS.model);
+
+      let detail =
+        `${merged.action === 'created' ? '已新建' : '已更新'} ${DSH_HOME_LABEL}/${DSH_PATCH_REL} 的路由 nexus → 网关 /dsh/v1` +
+        `，密钥写入 ${DSH_HOME_LABEL}/${DSH_CRED_REL}（~/${DSH_MODEL_REL_HOME} 已钉选 ${model}）`;
+      detail += upstream
+        ? `（模型 ${model} → 真实上游「${upstream.provider}」）`
+        : '（还没有填真实 Key 的上游，请求暂时落模拟上游）';
+      if (upstream?.note) detail += `；${upstream.note}`;
+      detail += '；重启 dsh-tui 或在会话里 /model 选中 nexus 即生效';
+      containersRepo.patch(id, { cliTool: toolId, gatewayConfigured: true, cliStatus: 'ready' });
+      logActivity('success', 'cli', `Windows 本机：dsh-TUI 已接入网关`, id);
+      emit('container', { id, configured: toolId });
+      return { configured: true, detail };
+    }
     // WorkBuddy: the model and upstream live in each models.json entry, so there is no single node-level model to pin
     if (toolId === 'workbuddy') {
       const detail = await configureWorkbuddy(base, key);
@@ -607,6 +954,19 @@ export const windowsCliService = {
   async removeConfig(id: string, toolId: string): Promise<void> {
     if (!isLocalWindows(id)) throw new Error('不是 Windows 本机节点');
     const tool = getTool(toolId);
+
+    // dsh-TUI: splice our route out of the patch layer, drop the credential ref and the pinned model choice.
+    // Each file keeps whatever the user added after we took over; the backup comes back only when the file would
+    // otherwise be left empty (i.e. it only existed because of us).
+    if (toolId === 'dsh-tui') {
+      await restoreDshLocal('patch', removeDshProvider(await readDshLocal('patch')));
+      await restoreDshLocal('cred', removeDshCredential(await readDshLocal('cred')));
+      await restoreDshLocal('model', removeDshModelPin(await readDshLocal('model')));
+      containersRepo.patch(id, { gatewayConfigured: false, cliStatus: 'installed' });
+      logActivity('warn', 'cli', '已移除本机 dsh-TUI 的网关配置', id);
+      emit('container', { id });
+      return;
+    }
 
     // WorkBuddy also owns project-level files: restore every one we rewrote, not just the user-level file
     if (toolId === 'workbuddy') {
@@ -649,6 +1009,25 @@ export const windowsCliService = {
     }
     await this.removeConfig(id, toolId);
     if (tool.install.manager === 'npm') {
+      // dsh-TUI needs a full removal: packages + shims + profile bootstrap + PATH entries.
+      // `removeConfig` (above) already stripped our route/key/model fields without touching user data.
+      if (toolId === 'dsh-tui') {
+        const r = await powershell(dshUninstallScript(), 180000);
+        const removed = /ANM_DSH_REMOVED=(.*)/.exec(r.output)?.[1]?.trim() ?? '';
+        const dropped = /ANM_DSH_PATH_DROPPED=(.*)/.exec(r.output)?.[1]?.trim() ?? '';
+        const ok = r.output.includes('ANM_DSH_UNINSTALL_OK');
+        const parts = [
+          '已卸载本机 dsh-TUI',
+          removed ? `已删除 ${removed}` : '安装产物已清理',
+          dropped
+            ? `已从用户 PATH 移除：${dropped}（重开终端后生效）`
+            : 'PATH 中的共享目录因仍有其它 CLI 使用而保留',
+        ];
+        if (!ok) parts.push(`（清理脚本未正常结束：${r.output.slice(-200)}）`);
+        logActivity('warn', 'cli', `已卸载本机 ${tool.name}（含安装目录与 PATH 注册）`, id);
+        emit('container', { id });
+        return { output: parts.join('\n') };
+      }
       const r = await powershell(`npm uninstall -g ${tool.install.pkg} 2>&1 | Select-Object -Last 20`, 180000);
       logActivity('warn', 'cli', `已卸载本机 ${tool.name}`, id);
       emit('container', { id });

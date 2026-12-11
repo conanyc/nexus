@@ -7,7 +7,22 @@
  */
 import { providersStore } from '../config/store.ts';
 import { findPreset } from '../config/presets.ts';
-import type { EndpointProtocol, ModelProvider } from '../domain/types.ts';
+import type { CliToolId, EndpointProtocol, ModelProvider } from '../domain/types.ts';
+
+/**
+ * Tools that can hold a per-node model override.
+ *
+ * Single source of truth: the PATCH handler writes these keys, the repo deserializes them, and overrideOf
+ * reads them. Each of those used to spell the list out itself, so adding a tool in only one place made its
+ * selection persist and then silently disappear on read (observed with dsh-tui).
+ *
+ * workbuddy is excluded on purpose: its model lives per models.json entry, not per node.
+ */
+export const OVERRIDE_TOOLS = ['claude', 'codex', 'kimi', 'dsh-tui'] as const satisfies readonly CliToolId[];
+
+export function isOverrideTool(id: string): id is (typeof OVERRIDE_TOOLS)[number] {
+  return (OVERRIDE_TOOLS as readonly string[]).includes(id);
+}
 
 export interface ModelOption {
   providerId: string;
@@ -88,7 +103,7 @@ export function overrideOf(
   toolId: string,
 ): string | null {
   if (!overrides) return null;
-  if (toolId !== 'claude' && toolId !== 'codex' && toolId !== 'kimi') return null;
+  if (!isOverrideTool(toolId)) return null;
   const v = overrides[toolId];
   return typeof v === 'string' && v.trim() ? v.trim() : null;
 }

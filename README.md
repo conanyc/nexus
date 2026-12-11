@@ -33,6 +33,7 @@ Nexus 是一款桌面工具，为运行在 Windows 本机和 Docker 容器中的
 - 自动纳管：容器名或镜像匹配关键词（`builder`、`crosscompile` 等）时自动纳入管理
 - 模拟上游：无需真实 Key 即可验证鉴权、计量与看板，支持离线联调且不产生费用
 - WorkBuddy 自定义模型纳管：逐条改写用户级 `~/.workbuddy/models.json` 与各项目级 models.json，把每条模型的厂商 Key 导入网关，本机只保留虚拟 Key
+- dsh-TUI 接入：在 `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml` 注册 provider 路由指向 `/dsh/v1`，密钥写凭据库、默认模型写 `~/.dsh-tui/model.json`，改动可逆
 
 ## 快速开始
 
@@ -87,7 +88,7 @@ flowchart TB
     end
 
     subgraph GATEWAY["AI 网关 · :8899"]
-        EP["/anthropic · /openai/v1 · /codex/v1 · /workbuddy/v1"]
+        EP["/anthropic · /openai/v1 · /codex/v1 · /dsh/v1 · /workbuddy/v1"]
         INJ["虚拟 Key → 真实 Key 注入"]
         MET["SSE 透传 + Token 计量"]
         EP --> INJ --> MET
@@ -173,7 +174,7 @@ WorkBuddy 的模型列表是「一个模型一条 `url` + `apiKey`」，与三�
 
 - 管理面不启用鉴权，但仅绑定 `127.0.0.1`；网关必须对容器可达，通过虚拟 Key 鉴权。请勿将端口 8899 暴露至公网。
 - 网关日志记录容器名、模型、Token 与成本，不记录请求正文或 Key 明文。
-- 目前纳管三类终端 CLI（Claude Code、Codex CLI、Kimi Code CLI）与 Windows 本机 WorkBuddy 的自定义模型配置。ZCode 为桌面 IDE，DeepSeek Harness 为本地 Web UI，均不在支持范围内。
+- 目前纳管四类终端 CLI（Claude Code、Codex CLI、Kimi Code CLI、dsh-TUI）与 Windows 本机 WorkBuddy 的自定义模型配置。ZCode 为桌面 IDE、DeepSeek Harness 为本地 Web UI，均不在支持范围内；dsh-TUI 是后者的终端前端，因此直接支持。
 - WorkBuddy 的 `models.json` 原文件里是明文真实 Key；接入网关后本机只保留虚拟 Key，原文件备份为 `models.json.bak.anm`（同样是明文），确认迁移完成后可自行删除该备份。
 - 计量优先读取上游 `usage` 字段，缺失时按字符数估算；成本为参考值，以账单为准。
 - 尚未实现（路线图）：远程节点（Node Agent + WebSocket 隧道）、操作系统 Keychain 原生集成、多用户 RBAC、跨协议翻译层。

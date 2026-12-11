@@ -134,6 +134,16 @@ cp secret.key secret.key.bak        # 与 anm.db 必须成对备份
 | 上游 404 `/v1/responses` | 该厂商没有 Responses API | 同上，换支持 Responses 的厂商，或用 `/openai/v1` 端点 |
 | 用量页无数据 | 请求没经过网关 / 时间范围不对 | 用概览页「生成演示流量」验证链路；或确认 CLI 用的是注入的 base URL |
 | `npm install` 卡住不动 | 网络到 registry 慢 | 一键安装会先探测再选源，并给每条 npm 命令加 `--fetch-timeout=60000 --fetch-retries=1`；手工执行时用 `npm i --registry=https://registry.npmmirror.com` |
+| dsh-TUI 卡片显示「已接网关」，但会话里仍走原来的模型 | `~/.dsh-tui/model.json` 是否被 `/model` 改过；`$DSH_HOME/profiles/dsh-tui/cordis.patch.yml` 里 `llm-pi-ai.providers.nexus` 是否还在 | 重新点「重新配置」，或在 dsh-tui 里 `/model` 选中 `nexus`；patch 与 model.json 都会热重载，不必重启 |
+| dsh-TUI 接入时报「使用了单行写法」 | 用户的 patch 层把 `config` / `providers` 写成了 `{ ... }` 单行形式 | 先在 dsh-tui 的 `/provider` 里增删一次让它展开成多行，再回 Nexus 点「接入网关」；Nexus 不会改写这种结构以免破坏文件 |
+| dsh-TUI 装不上，报 `No matching version found for @deepseek-ai/dsh@*` | 该包只发布了预发布版本，`*` 语义匹配不到 | 一键安装已带显式标签；手工安装时写 `npm i -g @deepseek-ai/dsh@0.2.1-rc.5 @deepseek-harness-tui/dsh-tui@latest` |
+| dsh-TUI 一启动就报 `ADAPTER_UNAVAILABLE: This adapter validates DSH …` | 装上了 TUI 不认的 DSH 运行时：适配器校验清单比它自己的 peer 范围窄，`@latest` 已越过清单末端 | 按报错里列出的版本重装运行时：`npm i -g @deepseek-ai/dsh@0.2.1-rc.5`，再 `dsh-tui --version` 复核；不要把 DSH 手动升到 `@latest` |
+| dsh-TUI 装完 `doctor` 报 `dsh: 未找到`、卡片显示未安装 | npm 全局目录不在 PATH 里（Windows 常见于自定义 Node 前缀），且 `dsh-tui` 是从 PATH 找引擎的 | 重新点「接入网关」，Nexus 会把 `npm prefix -g` 写进**用户 PATH**（不只是当前进程）；已开着的终端需要重开 |
+| 终端里敲 `dsh-tui` 提示「无法将…识别为 cmdlet」 | 同上：程序装在 `%APPDATA%\npm`，但该目录不在 PATH 中 | 重开终端即可（Nexus 已写入用户 PATH）；或手工把 `%APPDATA%\npm` 加入 PATH |
+| 「系统属性 → 环境变量」里 PATH 有一条像 `…\Roaming\npmc:\Users\…` 的怪条目 | 两条路径之间的分号丢失，被粘成一条，等于两条都失效 | 手工断开为两条；Nexus 接入时会检测此类条目并在详情里提示，但不会自动改写用户 PATH（改错代价太大） |
+| dsh-TUI 跑任务报 `TASK_FAILED: DSH exited unsuccessfully (1)` | 多为 profile 未自举，或引擎版本被 `update` 越界（见上一条） | 执行 `dsh-tui doctor` 看四项是否全绿；`profile: 未安装` 就再跑一次接入流程 |
+| 点「卸载」后 `dsh-tui` 命令还能用 / PATH 里还有 npm 目录 | 该目录同时装着 Claude/Codex，Nexus 有意保留，避免误伤其它 CLI | 属预期行为；若确认没有其它 CLI 依赖，可在「系统属性 → 环境变量」里手工删除该条目。dsh-TUI 自身的包、shim、profile 安装产物已删除 |
+| 点「卸载」后会话历史没了 | 卸载不会删 `~/.dsh-tui/`；若历史丢失，是客户端自己的清理行为 | 该目录按设计保留，Nexus 只删 `model.json` 里自己写的字段 |
 | Docker CLI 卡住但页面正常 | Docker Desktop 容器生命周期接口阻塞（读接口正常） | 重启 Docker Desktop；本应用走 Engine API，不受 CLI 阻塞影响 |
 | 端口占用 | 8789 / 8899 被占 | 改 `settings.json` 的 `apiPort` / `gatewayPort` 后重启 |
 

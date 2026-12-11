@@ -71,6 +71,8 @@ const TOOLS: ToolMeta[] = [
   { id: 'codex', protocol: 'codex', endpoint: '/codex/v1', configType: 'file', requiresRuntime: 'node', configHint: '~/.codex/config.toml' },
   // Kimi Code CLI is a single-binary distribution, no Node/Python needed; config is written to TOML, it does not read env vars
   { id: 'kimi', protocol: 'openai', endpoint: '/openai/v1', configType: 'file', requiresRuntime: 'none', configHint: '~/.kimi-code/config.toml' },
+  // dsh-TUI keeps its provider route in the profile patch layer; taking it over registers a route pointing at /dsh/v1
+  { id: 'dsh-tui', protocol: 'openai', endpoint: '/dsh/v1', configType: 'file', requiresRuntime: 'node', configHint: '$DSH_HOME/profiles/dsh-tui/cordis.patch.yml' },
   // WorkBuddy keeps one url+Key per custom model; taking it over rewrites every entry instead of injecting one base URL
   { id: 'workbuddy', protocol: 'openai', endpoint: '/workbuddy/v1', configType: 'file', requiresRuntime: 'none', configHint: '~/.workbuddy/models.json', localOnly: true, installable: false, perEntryModel: true },
 ];
@@ -313,7 +315,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
                 const isPrimary = container.cliTool === tool.id;
 
                 const open = !!expanded[tool.id];
-                const overrideModel = container.modelOverrides?.[tool.id as 'claude' | 'codex' | 'kimi' | 'workbuddy'];
+                const overrideModel = container.modelOverrides?.[tool.id as keyof NonNullable<typeof container.modelOverrides>];
 
                 return (
                   <div key={tool.id}>
@@ -558,6 +560,7 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
               <KV k={tr("Anthropic 端点")} v={<span className="font-mono text-[11px]">{base}/anthropic</span>} />
               <KV k={tr("OpenAI 兼容端点")} v={<span className="font-mono text-[11px]">{base}/openai/v1</span>} />
               <KV k={tr("Codex 端点")} v={<span className="font-mono text-[11px]">{base}/codex/v1</span>} />
+              <KV k={tr("dsh-TUI 端点")} v={<span className="font-mono text-[11px]">{base}/dsh/v1</span>} />
               {local ? (
                 <KV k={tr("WorkBuddy 端点")} v={<span className="font-mono text-[11px]">{base}/workbuddy/v1</span>} />
               ) : null}
@@ -689,9 +692,11 @@ export function ContainerDetailPage({ overview, refresh, live, navigate, contain
         desc={
           confirmUninstall === 'workbuddy'
             ? tr("还原用户级与项目级 models.json 的原文件，不会卸载 WorkBuddy。")
-            : local
-              ? tr("移除网关配置并卸载本机 CLI。单二进制工具只移除配置，不删除安装目录。")
-              : tr("移除网关配置并卸载容器内的 CLI。不影响镜像，重新安装即可恢复。")
+            : confirmUninstall === 'dsh-tui'
+              ? tr("移除网关配置，并删除 dsh-TUI 的全局包、可执行程序、profile 安装目录及由 Nexus 加入的 PATH 条目（其它 CLI 共用的目录会保留）。会话历史与设置不会删除。")
+              : local
+                ? tr("移除网关配置并卸载本机 CLI。单二进制工具只移除配置，不删除安装目录。")
+                : tr("移除网关配置并卸载容器内的 CLI。不影响镜像，重新安装即可恢复。")
         }
         confirmLabel={tr("确认卸载")}
         busy={!!busy}

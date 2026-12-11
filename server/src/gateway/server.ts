@@ -174,6 +174,12 @@ export class GatewayService {
         },
         {
           protocol: 'openai' as Protocol,
+          path: `http://${s.publicHost}:${p}/dsh/v1`,
+          cli: 'dsh-TUI provider route · ~/.dsh/profiles/dsh-tui/cordis.patch.yml',
+          note: '写进 llm-pi-ai.providers.nexus，api = openai-completions',
+        },
+        {
+          protocol: 'openai' as Protocol,
           path: `http://${s.publicHost}:${p}/workbuddy/v1`,
           cli: 'WorkBuddy 自定义模型 · ~/.workbuddy/models.json',
           note: '逐条改写 models.json 的 url 与 Key，按模型计量',
@@ -254,7 +260,7 @@ export class GatewayService {
       this.json(res, 404, {
         error: {
           type: 'not_found',
-          message: `未知端点 ${url.pathname}。可用：/anthropic、/openai/v1、/codex/v1、/workbuddy/v1`,
+          message: `未知端点 ${url.pathname}。可用：/anthropic、/openai/v1、/codex/v1、/dsh/v1、/workbuddy/v1`,
         },
       });
       return;
@@ -311,9 +317,10 @@ export class GatewayService {
     const startedAt = Date.now();
     const inputText = inputTextOf(route.protocol, body);
     const fallbackInput = estimateTokens(inputText);
-    // WorkBuddy shares the node with other clients, so its dedicated route wins over the node's primary CLI;
-    // otherwise a host whose primary CLI is Claude would book every WorkBuddy call as Claude usage.
-    const cliTool = route.cli === 'workbuddy' ? 'workbuddy' : container.cliTool ?? route.cli;
+    // WorkBuddy / dsh-TUI share the node with other clients, so their dedicated routes win over the node's primary
+    // CLI; otherwise a host whose primary CLI is Claude would book every one of their calls as Claude usage.
+    const cliTool =
+      route.cli === 'workbuddy' || route.cli === 'dsh-tui' ? route.cli : (container.cliTool ?? route.cli);
 
     // Rewrite model uniformly: alias → real model
     if (body && realModel && body.model !== realModel) body.model = realModel;

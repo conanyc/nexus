@@ -9,7 +9,7 @@ import { URL } from 'node:url';
 import { discovery } from '../discovery/service.ts';
 import { cliService, getJob, installCli, listJobs, gatewayBase } from '../cli/service.ts';
 import { CLI_TOOLS, getTool } from '../cli/catalog.ts';
-import { modelOptions } from '../cli/model-choice.ts';
+import { modelOptions, OVERRIDE_TOOLS } from '../cli/model-choice.ts';
 import { containersRepo } from '../store/containers.repo.ts';
 import { providersStore } from '../config/store.ts';
 import { findPreset, findPresetModel, PRESETS } from '../config/presets.ts';
@@ -378,7 +378,7 @@ export function createApiServer(): http.Server {
             const cur = containersRepo.get(id);
             if (!cur) return json(res, 404, { error: '容器不存在' });
             const next = { ...cur.modelOverrides };
-            for (const tool of ['claude', 'codex', 'kimi'] as const) {
+            for (const tool of OVERRIDE_TOOLS) {
               if (!(tool in b)) continue;
               const v = b[tool];
               if (v === null || v === undefined || v === '') delete next[tool];

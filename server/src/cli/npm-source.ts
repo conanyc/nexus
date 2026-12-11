@@ -43,7 +43,11 @@ export const EMPTY_SAMPLE: RegistrySample = { code: '000', ms: 0 };
 /** 把 `@anthropic-ai/claude-code` 转成 registry 元数据地址（scope 的 / 必须编码） */
 export function npmPackumentUrl(registry: string, pkg: string): string {
   const base = registry.replace(/\/+$/, '');
-  return `${base}/${pkg.replace('/', '%2f')}`;
+  // Catalogs may pin a tag (`@scope/name@latest`): the packument address carries no version, and
+  // `…%2fdsh-tui@latest` answers 404 on both npmjs and npmmirror. That 404 used to be read as
+  // "registry unreachable", so the mirror was skipped and the probe always reported a dead mirror.
+  const spec = pkg.trim().replace(/@[^/@]*$/, '');
+  return `${base}/${spec.replace('/', '%2f')}`;
 }
 
 /**
@@ -148,8 +152,10 @@ export function withNpmFastFail(cmd: string): string {
 
 /** `@anthropic-ai/claude-code` → { scope: '@anthropic-ai', name: 'claude-code' }；无 scope 时 scope 为空串 */
 export function splitNpmPackage(pkg: string): { scope: string; name: string } {
-  const m = pkg.trim().match(/^(@[^/]+)\/(.+)$/);
-  return m ? { scope: m[1], name: m[2] } : { scope: '', name: pkg.trim() };
+  // Catalogs may pin a tag (`@scope/name@latest`); the directory on disk carries no version, so drop it here
+  const spec = pkg.trim().replace(/@[^/@]*$/, '');
+  const m = spec.match(/^(@[^/]+)\/(.+)$/);
+  return m ? { scope: m[1], name: m[2] } : { scope: '', name: spec };
 }
 
 /** 容器内探测两个源的脚本：curl 优先，wget 兜底；输出 ANM_REG_OFF=/ANM_REG_MIR= */

@@ -37,6 +37,25 @@ import {
   type NpmAttempt,
 } from './npm-source.ts';
 import { findModelOwner, overrideOf, providerDefaultModel } from './model-choice.ts';
+import {
+  DSH_CRED_REL,
+  DSH_FALLBACK_MODEL,
+  DSH_MARKERS,
+  DSH_MODEL_REL_HOME,
+  DSH_NPM_PACKAGES,
+  DSH_PATCH_REL,
+  DSH_PROFILE_ARTIFACTS,
+  DSH_PROFILE_DIR,
+  DSH_SHIMS,
+  dshRouteSnippet,
+  isDshManaged,
+  mergeDshCredential,
+  mergeDshModelPin,
+  mergeDshProvider,
+  removeDshCredential,
+  removeDshModelPin,
+  removeDshProvider,
+} from './dshtui.ts';
 import { isLocalWindows, localGatewayBase } from '../nodes/local-windows.ts';
 import { windowsCliService } from './windows-service.ts';
 import { providersStore } from '../config/store.ts';
@@ -130,6 +149,90 @@ async function sh(containerId: string, script: string, timeoutMs = 60000): Promi
   return docker.exec(containerId, ['/bin/sh', '-c', script], { timeoutMs });
 }
 
+/* ------------------------------------------------------------------ *
+ * dsh-TUI: three user-owned files, spliced rather than rewritten
+ *
+ *   $DSH_HOME/profiles/dsh-tui/cordis.patch.yml  provider route (llm-pi-ai.providers.nexus)
+ *   $DSH_HOME/.credentials.yaml                  NEXUS_API_KEY
+ *   ~/.dsh-tui/model.json                        the `/model` pick, which outranks the profile default
+ *
+ * `$DSH_HOME` defaults to ~/.dsh but the client honours the env var, so every path hangs off it.
+ * ------------------------------------------------------------------ */
+
+const DSH_HOME_SH = 'DSH="${DSH_HOME:-$HOME/.dsh}"';
+const DSH_PATCH_SH = '"$DSH/profiles/dsh-tui/cordis.patch.yml"';
+const DSH_CRED_SH = '"$DSH/.credentials.yaml"';
+const DSH_MODEL_SH = '"$HOME/.dsh-tui/model.json"';
+
+/** Files may hold Chinese text, so they travel base64-encoded in both directions */
+async function readDshFile(containerId: string, pathExpr: string): Promise<string | null> {
+  const res = await sh(
+    containerId,
+    `${DSH_HOME_SH}\nif [ -f ${pathExpr} ]; then base64 < ${pathExpr} | tr -d '\\r\\n'; fi`,
+    15000,
+  );
+  const token = res.output.trim();
+  if (!token || !/^[A-Za-z0-9+/=]+$/.test(token)) return null;
+  const text = Buffer.from(token, 'base64').toString('utf8');
+  return text.trim() ? text : null;
+}
+
+async function writeDshFile(
+  containerId: string,
+  pathExpr: string,
+  content: string,
+  markerRe: string,
+  mode?: '600',
+): Promise<void> {
+  const b64 = Buffer.from(content, 'utf8').toString('base64');
+  const script = [
+    'set -e',
+    `${DSH_HOME_SH}`,
+    `TARGET=${pathExpr}`,
+    'mkdir -p "$(dirname "$TARGET")"',
+    // Back up only the user's own original: content we wrote ourselves is not "the original" to restore later
+    `if [ -f "$TARGET" ] && ! grep -qE '${markerRe}' "$TARGET" 2>/dev/null && [ ! -f "$TARGET.bak.anm" ]; then`,
+    '  cp "$TARGET" "$TARGET.bak.anm"',
+    'fi',
+    // A backup that already carries our marker is our own leftover, not the user's original
+    `if [ -f "$TARGET.bak.anm" ] && grep -qE '${markerRe}' "$TARGET.bak.anm" 2>/dev/null; then`,
+    '  rm -f "$TARGET.bak.anm"',
+    'fi',
+    `printf '%s' '${b64}' | base64 -d > "$TARGET"`,
+    'test -s "$TARGET" || { echo ANM_DSH_EMPTY; exit 3; }',
+    ...(mode ? [`chmod ${mode} "$TARGET" 2>/dev/null || true`] : []),
+    'echo ANM_DSH_WRITE_OK',
+  ].join('\n');
+  const r = await sh(containerId, script, 30000);
+  if (!r.output.includes('ANM_DSH_WRITE_OK')) throw new Error(`写入 ${pathExpr} 失败：${r.output.slice(-300)}`);
+}
+
+/**
+ * Put a file back the way the user had it.
+ *
+ * `next` is what our removal left behind: when it is null the file only existed because of us, so the backup is
+ * restored (or the file deleted). When it still holds the user's own content it is written as-is, keeping edits the
+ * user made after we took over.
+ */
+async function restoreDshFile(containerId: string, pathExpr: string, next: string | null): Promise<boolean> {
+  const b64 = next === null ? '' : Buffer.from(next, 'utf8').toString('base64');
+  const script = [
+    'set -e',
+    `${DSH_HOME_SH}`,
+    `TARGET=${pathExpr}`,
+    '[ -f "$TARGET" ] || { echo ANM_DSH_ABSENT; exit 0; }',
+    'if [ "' + (next === null ? '1' : '0') + '" = "1" ]; then',
+    '  if [ -f "$TARGET.bak.anm" ]; then mv -f "$TARGET.bak.anm" "$TARGET"; else rm -f "$TARGET"; fi',
+    'else',
+    `  printf '%s' '${b64}' | base64 -d > "$TARGET"`,
+    '  rm -f "$TARGET.bak.anm"',
+    'fi',
+    'echo ANM_DSH_RESTORE_OK',
+  ].join('\n');
+  const r = await sh(containerId, script, 30000);
+  return r.output.includes('ANM_DSH_RESTORE_OK');
+}
+
 /** Read the currently injected environment block (to verify whether the config points to the gateway) */
 async function readEnvBlock(containerId: string, toolId: string): Promise<string | null> {
   const res = await sh(
@@ -160,6 +263,8 @@ async function readToolConfig(containerId: string, toolId: string): Promise<stri
     const out = res.output.trim();
     return out.includes('ANTHROPIC_BASE_URL') ? out : null;
   }
+  // dsh-TUI has no single "gateway config" file: the route lives in the profile patch layer
+  if (toolId === 'dsh-tui') return readDshFile(containerId, DSH_PATCH_SH);
   const file =
     toolId === 'codex'
       ? '"$HOME/.codex/config.toml"'
@@ -195,7 +300,15 @@ export const cliService = {
     // Local-only clients (WorkBuddy) are excluded: they have no container presence
     for (const tool of CONTAINER_TOOLS) {
       const configRaw = await readToolConfig(containerId, tool.id);
-      tools.push({ tool: tool.id, result: parseProbe(tool, probeRes.output, configRaw, base) });
+      const result = parseProbe(tool, probeRes.output, configRaw, base);
+      if (tool.id === 'dsh-tui') {
+        // The patch layer never inlines the virtual key (it points at a credential ref), so the generic
+        // "contains base + nm_" test cannot apply; ask the spliced route instead
+        result.configMatchesGateway = isDshManaged(configRaw, base);
+        // Show only the route we manage, not the user's unrelated patch rows
+        result.configRaw = result.configMatchesGateway ? dshRouteSnippet(configRaw) : null;
+      }
+      tools.push({ tool: tool.id, result });
     }
 
     // Choose the primary CLI: prefer the last recorded one → configured → installed
@@ -234,6 +347,34 @@ export const cliService = {
 
     const key = c.virtualKey ?? virtualKeyFor(containerId);
     const base = gatewayBase();
+
+    // dsh-TUI keeps no single base/key pair: register a provider route, store the key it references, pin the pick
+    if (toolId === 'dsh-tui') {
+      const override = overrideOf(c.modelOverrides, toolId);
+      const upstream = await pickLiveUpstream('openai', override);
+      const model = override ?? upstream?.model ?? DSH_FALLBACK_MODEL;
+      const patch = await readDshFile(containerId, DSH_PATCH_SH);
+      const merged = mergeDshProvider(patch, base, [model]);
+      await writeDshFile(containerId, DSH_PATCH_SH, merged.content, DSH_MARKERS.patch);
+      const cred = await readDshFile(containerId, DSH_CRED_SH);
+      await writeDshFile(containerId, DSH_CRED_SH, mergeDshCredential(cred, key), DSH_MARKERS.credentials, '600');
+      const pin = await readDshFile(containerId, DSH_MODEL_SH);
+      await writeDshFile(containerId, DSH_MODEL_SH, mergeDshModelPin(pin, model), DSH_MARKERS.model);
+
+      let detail =
+        `${merged.action === 'created' ? '已新建' : '已更新'} $DSH_HOME/${DSH_PATCH_REL} 的路由 nexus → 网关 /dsh/v1` +
+        `，密钥写入 $DSH_HOME/${DSH_CRED_REL}（~/${DSH_MODEL_REL_HOME} 已钉选 ${model}）`;
+      detail += upstream
+        ? `（模型 ${model} → 真实上游「${upstream.provider}」）`
+        : '（还没有填真实 Key 的上游，请求暂时落模拟上游）';
+      if (upstream?.note) detail += `；${upstream.note}`;
+      detail += '；重启 dsh-tui 或在会话里 /model 选中 nexus 即生效';
+      containersRepo.patch(containerId, { cliTool: toolId, gatewayConfigured: true, cliStatus: 'ready' });
+      logActivity('success', 'cli', `${c.name}：dsh-TUI 已接入网关`, containerId);
+      emit('container', { id: containerId, configured: toolId });
+      return { configured: true, detail };
+    }
+
     const need: EndpointProtocol = toolId === 'claude' ? 'anthropic' : toolId === 'kimi' ? 'openai' : 'responses';
     // Target model priority: the model this CLI was individually assigned by the container > the default model of the provider selected for this CLI.
     // When a container override exists, lock to the card owning that model, so multiple containers using the same provider can each use their own model.
@@ -417,6 +558,23 @@ export const cliService = {
   async removeConfig(containerId: string, toolId: string): Promise<void> {
     if (isLocalWindows(containerId)) return windowsCliService.removeConfig(containerId, toolId);
     if (isLocalOnlyTool(toolId)) throw new Error('WorkBuddy 自定义模型仅支持在 Windows 本机纳管，容器内不适用');
+
+    // dsh-TUI: splice our route out of the patch layer, drop the credential ref and the pinned model choice.
+    // Each file keeps whatever the user added after we took over; the backup is restored only when the file would
+    // otherwise be left empty (i.e. it only existed because of us).
+    if (toolId === 'dsh-tui') {
+      const patch = await readDshFile(containerId, DSH_PATCH_SH);
+      await restoreDshFile(containerId, DSH_PATCH_SH, removeDshProvider(patch));
+      const cred = await readDshFile(containerId, DSH_CRED_SH);
+      await restoreDshFile(containerId, DSH_CRED_SH, removeDshCredential(cred));
+      const pin = await readDshFile(containerId, DSH_MODEL_SH);
+      await restoreDshFile(containerId, DSH_MODEL_SH, removeDshModelPin(pin));
+      containersRepo.patch(containerId, { gatewayConfigured: false, cliStatus: 'installed' });
+      logActivity('warn', 'cli', '已移除 dsh-TUI 的网关配置', containerId);
+      emit('container', { id: containerId });
+      return;
+    }
+
     const tool = getTool(toolId);
     const cfgPath = tool?.configPath ?? '';
     const restoreFile =
@@ -468,6 +626,32 @@ export const cliService = {
     emit('container', { id: containerId });
   },
 
+  /**
+   * Full removal of dsh-TUI inside a container: npm packages, their shims and the bootstrapped profile.
+   *
+   * `~/.dsh-tui` is deliberately NOT removed — it holds session history and settings. removeConfig already
+   * stripped only the model fields we wrote. The user's cordis.patch.yml is likewise kept; only the install
+   * artifacts inside the profile directory are deleted.
+   */
+  dshUninstallScript(): string {
+    const artifacts = DSH_PROFILE_ARTIFACTS.join(' ');
+    const shims = DSH_SHIMS.filter((s) => !s.includes('.')).join(' ');
+    const pkgs = DSH_NPM_PACKAGES.join(' ');
+    return [
+      'DSH="${DSH_HOME:-$HOME/.dsh}"',
+      // npm uninstall removes its packages and shims; keep going even when npm leaves a partial tree
+      `npm uninstall -g ${pkgs} >/dev/null 2>&1 || true`,
+      // Drop orphan shims from every npm bin dir on PATH plus the common defaults
+      'for d in $(npm bin -g 2>/dev/null) /usr/local/bin /usr/bin "$HOME/.local/bin"; do',
+      '  [ -n "$d" ] || continue',
+      `  for s in ${shims}; do rm -f "$d/$s" 2>/dev/null || true; done`,
+      'done',
+      // Bootstrap artifacts only; cordis.patch.yml and cordis.yml belong to the user
+      `for a in ${artifacts}; do rm -rf "$DSH/${DSH_PROFILE_DIR}/$a" 2>/dev/null || true; done`,
+      'echo ANM_DSH_UNINSTALL_OK',
+    ].join('\n');
+  },
+
   /** Uninstall the CLI itself (npm/pip uninstall) */
   async uninstall(containerId: string, toolId: string): Promise<{ output: string }> {
     if (isLocalWindows(containerId)) return windowsCliService.uninstall(containerId, toolId);
@@ -481,6 +665,18 @@ export const cliService = {
       emit('container', { id: containerId });
       return {
         output: `${tool.name} 使用官方脚本安装到独立目录，为避免误删你的会话与配置，未自动删除。\n如需彻底卸载，请在容器内执行：rm -rf ~/.kimi-code`,
+      };
+    }
+    if (toolId === 'dsh-tui') {
+      // Full removal: packages + shims + profile bootstrap. Config files were already restored above.
+      const res = await sh(containerId, this.dshUninstallScript(), 180000);
+      const ok = res.output.includes('ANM_DSH_UNINSTALL_OK');
+      logActivity('warn', 'cli', `已卸载 ${tool.name}（含安装目录）`, containerId);
+      emit('container', { id: containerId });
+      return {
+        output:
+          `已卸载 dsh-TUI：全局包、可执行 shim 与 ${DSH_PROFILE_DIR} 下的自举产物均已删除。\n` +
+          `~/.dsh-tui 的会话历史与设置保留；如需清空请手动处理。${ok ? '' : `\n清理脚本未正常结束：${res.output.slice(-200)}`}`,
       };
     }
     const cmd =
@@ -775,6 +971,22 @@ export async function installCli(containerId: string, toolId: string): Promise<J
           const hint =
             tool.install.manager === 'npm' && mirror ? `\n${npmFailureHint(tool.install.pkg, mirror)}` : '';
           throw new Error(`安装命令失败：${lastErr.slice(-500)}${hint}`);
+        }
+
+        // Some clients need a post-install step: dsh-TUI ships as a launcher and bootstraps its runnable
+        // profile on first run, and needs the engine reachable on PATH (see finalizeDshInstall)
+        if (isLocalWindows(containerId)) {
+          const fin = await windowsCliService.finalizeInstall(toolId);
+          if (fin) {
+            const finStep = begin('补齐运行时');
+            finish(finStep, fin.ok ? 'success' : 'error', fin.detail);
+            if (!fin.ok) {
+              throw new Error(
+                `${tool.name} 已安装但无法启动：${fin.detail}。` +
+                  '请在 dsh-tui 里执行一次 `dsh-tui update` 完成自举，并确认 npm 全局目录在 PATH 中。',
+              );
+            }
+          }
         }
       }
 

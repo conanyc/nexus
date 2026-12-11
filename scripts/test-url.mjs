@@ -40,7 +40,9 @@ import {
   markSuccess,
 } from '../server/src/gateway/health.ts';
 import {
+  isOverrideTool,
   overrideOf,
+  OVERRIDE_TOOLS,
   providerDefaultModel,
 } from '../server/src/cli/model-choice.ts';
 import {
@@ -50,6 +52,7 @@ import {
   claudeAutoModeBlock,
   codexConfig,
   CONTAINER_TOOLS,
+  DSH_RUNTIME_PIN,
   ENV_TEMPLATES,
   envBlock,
   fileConfigOf,
@@ -58,6 +61,7 @@ import {
   mergeClaudeSettings,
   npmPlatformArgs,
   parseProbe,
+  PROBE_SCRIPT,
   versionAtLeast,
   versionPair,
 } from '../server/src/cli/catalog.ts';
@@ -72,6 +76,25 @@ import {
   workbuddyGatewayUrl,
 } from '../server/src/cli/workbuddy.ts';
 import { resolveRoute } from '../server/src/gateway/routes.ts';
+import { nodeTargetFor } from '../server/src/cli/runtime.ts';
+import {
+  DSH_CRED_REL,
+  DSH_HOME_LABEL,
+  DSH_PATCH_REL,
+  DSH_NPM_PACKAGES,
+  DSH_PROFILE_ARTIFACTS,
+  DSH_SHIMS,
+  dshPathRemovals,
+  isDshManaged,
+  isDshPinned,
+  dshRouteSnippet,
+  mergeDshCredential,
+  mergeDshModelPin,
+  mergeDshProvider,
+  removeDshCredential,
+  removeDshModelPin,
+  removeDshProvider,
+} from '../server/src/cli/dshtui.ts';
 import {
   NPM_OFFICIAL_REGISTRY,
   buildNpmAttempts,
@@ -340,6 +363,20 @@ eq(overrideOf(c1, 'kimi'), null, '容器1未给 kimi 选模型时返回 null（�
 eq(overrideOf({ claude: '  spaced-model  ' }, 'claude'), 'spaced-model', '覆盖值去掉首尾空格');
 eq(overrideOf({ claude: '' }, 'claude'), null, '空串视为未覆盖');
 eq(overrideOf(null, 'claude'), null, '无覆盖对象时返回 null');
+// Regression: every new tool must be added to ONE list. The PATCH writer and the repo deserializer used to
+// spell the tool ids out separately, so dsh-tui's selection saved fine and was then dropped on read — the UI
+// showed "follow provider default" no matter what the user picked.
+eq(OVERRIDE_TOOLS.includes('dsh-tui'), true, '可覆盖模型清单含 dsh-tui');
+eq(overrideOf({ 'dsh-tui': 'deepseek-reasoner' }, 'dsh-tui'), 'deepseek-reasoner', 'dsh-tui 的选择能读回');
+eq(overrideOf({ workbuddy: 'x' }, 'workbuddy'), null, 'workbuddy 按条目记模型，不属于节点级覆盖');
+eq(isOverrideTool('dsh-tui'), true, 'isOverrideTool 认得 dsh-tui');
+eq(isOverrideTool('nope'), false, 'isOverrideTool 拒绝未知 id');
+{
+  const src = fs.readFileSync(new URL('../server/src/store/containers.repo.ts', import.meta.url), 'utf8');
+  eq(src.includes('OVERRIDE_TOOLS'), true, 'repo 反序列化用统一清单');
+  const api = fs.readFileSync(new URL('../server/src/api/http.ts', import.meta.url), 'utf8');
+  eq(api.includes('OVERRIDE_TOOLS'), true, 'PATCH 写入用统一清单');
+}
 
 console.log('Claude Code 一键自动安装（源切换 / 原生脚本兜底 / settings.json）');
 const claudeTool = getTool('claude');
@@ -401,6 +438,9 @@ eq(pickNpmSource({ code: '200', ms: 1600 }, { code: '200', ms: 900 }).mirrorFirs
 
 eq(npmPackumentUrl('https://registry.npmjs.org', '@anthropic-ai/claude-code'), 'https://registry.npmjs.org/@anthropic-ai%2fclaude-code', 'scope 斜杠必须编码');
 eq(npmPackumentUrl('https://registry.npmmirror.com/', 'codex'), 'https://registry.npmmirror.com/codex', '尾部斜杠不重复');
+// 带标签的 spec 直接拼进 URL 会让两个源都回 404，探测随即误判「镜像不可达」
+eq(npmPackumentUrl('https://registry.npmjs.org', '@deepseek-harness-tui/dsh-tui@latest'), 'https://registry.npmjs.org/@deepseek-harness-tui%2fdsh-tui', '标签不进元数据地址');
+eq(npmPackumentUrl('https://registry.npmjs.org', 'cowsay@1.6.0').endsWith('/cowsay'), true, '无 scope 的版本号同样剥掉');
 const regProbe = buildRegistryProbeScript('https://a/x', 'https://b/x');
 eq(regProbe.includes('ANM_REG_OFF=') && regProbe.includes('ANM_REG_MIR='), true, '两个源都探测');
 eq(regProbe.includes('curl') && regProbe.includes('wget'), true, 'curl 优先、wget 兜底');
@@ -670,6 +710,160 @@ try {
 } finally {
   fs.rmSync(projectTmp, { recursive: true, force: true });
 }
+
+console.log('dsh-TUI 网关路由');
+eq(resolveRoute('/dsh/v1/chat/completions')?.protocol, 'openai', '/dsh chat 走 openai');
+eq(resolveRoute('/dsh/v1/chat/completions')?.upstreamPath, '/v1/chat/completions', '/dsh chat 上游路径');
+eq(resolveRoute('/dsh/v1/chat/completions')?.cli, 'dsh-tui', '/dsh 归属 dsh-tui');
+eq(resolveRoute('/dsh/v1/responses')?.protocol, 'codex', '/dsh responses 走 codex');
+eq(resolveRoute('/dsh/v1')?.upstreamPath, '/v1/chat/completions', '只写到 /dsh/v1 时默认 chat');
+eq(resolveRoute('/dsh')?.upstreamPath, '/v1/chat/completions', '只写到 /dsh 时默认 chat');
+eq(resolveRoute('/dsh/v1/models')?.upstreamPath, '/v1/models', '/dsh 其它子路径按 openai 透传');
+eq(resolveRoute('/dsh/v1/models')?.protocol, 'openai', '/dsh 其它子路径协议仍是 openai');
+
+console.log('dsh-TUI 工具元数据');
+eq(getTool('dsh-tui')?.scope, undefined, 'dsh-TUI 容器与本机都支持');
+eq(CONTAINER_TOOLS.some((t) => t.id === 'dsh-tui'), true, '容器探测包含 dsh-TUI');
+eq(getTool('dsh-tui')?.configType, 'file', '按文件类型纳管');
+eq(getTool('dsh-tui')?.minRuntime, '24.9', 'Node 最低版本按 DSH 运行时要求取 24.9');
+eq(nodeTargetFor('24.9'), '24.9.0', '要求 24.9 时下载 Node 24.9');
+eq(nodeTargetFor('22.19'), '22.19.0', '要求 22.19 时仍下载 Node 22.19');
+eq(nodeTargetFor('18'), '22.19.0', '更低要求沿用默认目标');
+eq(nodeTargetFor(undefined), '22.19.0', '未声明时沿用默认目标');
+eq(getTool('dsh-tui')?.install.command.includes('@deepseek-ai/dsh'), true, '安装命令含 DSH 运行时');
+// The TUI's dsh adapter only validates a hardcoded runtime list, narrower than its own peer range,
+// so the runtime must be pinned instead of following @latest
+eq(getTool('dsh-tui')?.install.command.includes(`@deepseek-ai/dsh@${DSH_RUNTIME_PIN}`), true, 'DSH 运行时按适配器校验清单钉版');
+eq(getTool('dsh-tui')?.install.command.includes('@deepseek-ai/dsh@latest'), false, 'DSH 运行时不再跟随 @latest');
+// The first `dsh-tui update` bootstraps the profile through `dsh plugin`, which forwards to pnpm
+eq(getTool('dsh-tui')?.install.command.includes('pnpm'), true, '安装命令带上 profile 自举所需的 pnpm');
+eq(PROBE_SCRIPT.includes('dsh-tui dst'), true, '容器探测脚本查找 dsh-tui 与 dst');
+eq(WINDOWS_PROBE_SCRIPT.includes('"dsh-tui","dst"'), true, 'Windows 探测脚本查找 dsh-tui 与 dst');
+// A fresh `npm i -g` lands in %APPDATA%\npm, which is often absent from PATH: Get-Command alone reported
+// "not installed" right after a successful install, so the probe asks npm for its real global prefix
+eq(WINDOWS_PROBE_SCRIPT.includes('npm prefix -g'), true, 'Windows 探测问 npm 全局前缀，不只信 PATH');
+eq(WINDOWS_PROBE_SCRIPT.includes('"dsh-tui","dst","dsh"'), true, 'Windows 探测在 npm 全局目录里找 dsh-TUI 的 shim');
+// A process-local PATH only lasts for the install step: typing `dsh-tui` in the user's own shell still failed
+// with CommandNotFoundException, so the directory has to go into the persistent user PATH. Reads the source
+// rather than importing the service, which would drag in the DB layer.
+{
+  const src = fs.readFileSync(new URL('../server/src/cli/windows-service.ts', import.meta.url), 'utf8');
+  eq(src.includes('SetEnvironmentVariable("Path"'), true, '收尾步骤写入持久化用户 PATH');
+  eq(src.includes('ANM_DSH_PATH_BROKEN'), true, '收尾步骤报告粘连的 PATH 条目');
+}
+// The three paths are relative to $DSH_HOME; printing them bare produced "~/profiles/...", a file the client never reads
+eq(`${DSH_HOME_LABEL}/${DSH_PATCH_REL}`, '~/.dsh/profiles/dsh-tui/cordis.patch.yml', '提示里的 patch 路径带 .dsh 前缀');
+eq(`${DSH_HOME_LABEL}/${DSH_CRED_REL}`, '~/.dsh/.credentials.yaml', '提示里的凭据路径带 .dsh 前缀');
+
+console.log('dsh-TUI provider 路由写入');
+const dshBase = 'http://127.0.0.1:8899';
+const dshEmpty = mergeDshProvider(null, dshBase, ['qwen-max']);
+eq(dshEmpty.action, 'created', '没有 patch 时新建 llm-pi-ai 行');
+eq(dshEmpty.content.includes('- id: llm-pi-ai'), true, '新建行 id 正确');
+eq(dshEmpty.content.includes(`baseURL: "http://127.0.0.1:8899/dsh/v1"`), true, 'baseURL 指向网关 /dsh/v1');
+eq(dshEmpty.content.includes('apiKeyEnv: NEXUS_API_KEY'), true, '密钥走凭据引用而非明文');
+eq(dshEmpty.content.includes('api: openai-completions'), true, '协议声明 openai-completions');
+eq(dshEmpty.content.includes('- id: "qwen-max"'), true, '模型写入 models 列表');
+eq(dshEmpty.content.includes('nm_'), false, 'patch 里不出现虚拟 Key 明文');
+eq(isDshManaged(dshEmpty.content, dshBase), true, '新建后判定为已纳管');
+eq(isDshManaged(dshEmpty.content, 'http://other:1'), false, '网关地址不符时不算已纳管');
+
+const dshUserRow = [
+  '- id: system-prompt',
+  '  config: !!js >-',
+  "    (() => 'hi')()",
+  '- id: llm-pi-ai',
+  '  config:',
+  '    providers:',
+  '      deepseek:',
+  '        baseURL: https://api.deepseek.com/v1',
+  '        apiKeyEnv: DEEPSEEK_API_KEY',
+  '- id: web',
+  '  config:',
+  '    searchProvider: x',
+  '',
+].join('\n');
+const dshMerged = mergeDshProvider(dshUserRow, dshBase, ['qwen-max']);
+eq(dshMerged.action, 'merged', '已有 llm-pi-ai 行时合并而非追加');
+eq(dshMerged.content.includes('deepseek:\n        baseURL: https://api.deepseek.com/v1'), true, '用户已有 provider 原样保留');
+eq(dshMerged.content.includes("config: !!js >-\n    (() => 'hi')()"), true, '!!js 表达式不被改写');
+eq((dshMerged.content.match(/- id: llm-pi-ai/g) ?? []).length, 1, '不产生重复的 llm-pi-ai 行');
+eq(isDshManaged(dshMerged.content, dshBase), true, '合并后判定为已纳管');
+
+const dshTwice = mergeDshProvider(dshMerged.content, dshBase, ['qwen-plus']);
+eq((dshTwice.content.match(/^\s+nexus:$/gm) ?? []).length, 1, '重复配置只保留一条 nexus 路由');
+eq(dshTwice.content.includes('qwen-max'), false, '模型列表被整条替换');
+eq(dshTwice.content.includes('qwen-plus'), true, '新模型已写入');
+eq(dshTwice.content.includes('nexus-gateway'), true, '条目带可识别标记注释');
+
+const dshSwitched = mergeDshProvider(dshTwice.content, 'http://host:9999', ['m1']);
+eq(dshSwitched.content.includes('http://host:9999/dsh/v1'), true, '换网关地址后 baseURL 更新');
+eq(dshSwitched.content.includes('127.0.0.1:8899'), false, '旧网关地址不残留');
+
+const dshRemoved = removeDshProvider(dshMerged.content);
+eq(dshRemoved === dshUserRow, true, '移除后与用户原始内容逐字节一致');
+eq(removeDshProvider(dshEmpty.content), null, '仅由我们创建的文件移除后为空');
+eq(isDshManaged(dshRemoved, dshBase), false, '移除后不再判定为已纳管');
+eq(removeDshProvider(null), null, '没有文件时移除是空操作');
+
+const dshSnippet = dshRouteSnippet(dshMerged.content);
+eq(dshSnippet?.includes('nexus:') ?? false, true, '片段只展示我们的路由');
+eq(dshSnippet?.includes('deepseek:') ?? true, false, '片段不包含用户的其它 provider');
+
+try {
+  mergeDshProvider('- id: llm-pi-ai\n  config: { providers: {} }\n', dshBase, ['m1']);
+  eq(true, false, '单行写法应明确报错');
+} catch (e) {
+  eq(String(e.message).includes('单行写法'), true, '单行写法给出可操作提示');
+}
+
+console.log('dsh-TUI 安装包与清理');
+eq(splitNpmPackage('@deepseek-harness-tui/dsh-tui@latest').name, 'dsh-tui', '清理时包目录名不含版本标签');
+eq(splitNpmPackage(`@deepseek-ai/dsh@${DSH_RUNTIME_PIN}`).name, 'dsh', '清理时钉版号不被当成包名的一部分');
+eq(splitNpmPackage('@deepseek-ai/dsh@latest').scope, '@deepseek-ai', '带标签仍能解析 scope');
+eq(splitNpmPackage('@anthropic-ai/claude-code').name, 'claude-code', '无标签时保持原样');
+
+console.log('dsh-TUI 完整卸载（删二进制/安装目录/PATH，但保用户数据与共享目录）');
+eq(DSH_NPM_PACKAGES.includes('@deepseek-ai/dsh'), true, '卸载清单含 harness 运行时');
+eq(DSH_NPM_PACKAGES.some((p) => p.includes('pnpm')), false, '不删 pnpm（可能与其它工具共用）');
+eq(DSH_PROFILE_ARTIFACTS.includes('node_modules'), true, '删 profile 里的自举产物');
+eq(DSH_PROFILE_ARTIFACTS.includes('cordis.patch.yml'), false, '保留用户的 patch 文件');
+eq(DSH_SHIMS.includes('dst.cmd'), true, '删短别名 shim');
+eq(DSH_SHIMS.includes('dsh-tui.ps1'), true, '删 PowerShell shim');
+const npmShared = ['C:\\Users\\x\\AppData\\Roaming\\npm'];
+const otherCli = ['claude', 'codex', 'kimi'];
+// Shared dir still hosting Claude must stay on PATH; dsh-only dirs may go
+eq(dshPathRemovals(npmShared, { [npmShared[0]]: ['claude.cmd', 'dsh-tui.cmd'] }, otherCli).length, 0, '仍有 Claude 的共享目录不从 PATH 移除');
+eq(dshPathRemovals(npmShared, { [npmShared[0]]: ['dst.ps1'] }, otherCli).length, 1, '只剩 dsh 产物的目录可移除');
+eq(dshPathRemovals(npmShared, {}, otherCli).length, 1, '空目录可移除');
+eq(dshPathRemovals([npmShared[0], npmShared[0]], {}, otherCli).length, 1, '候选目录去重');
+eq(dshPathRemovals([''], {}, otherCli).length, 0, '空目录名被忽略');
+{
+  const ws = fs.readFileSync(new URL('../server/src/cli/windows-service.ts', import.meta.url), 'utf8');
+  eq(ws.includes('ANM_DSH_PATH_DROPPED'), true, '本机卸载报告 PATH 移除结果');
+  eq(ws.includes('Remove-Item'), true, '本机卸载实际删除文件');
+}
+{
+  const svc = fs.readFileSync(new URL('../server/src/cli/service.ts', import.meta.url), 'utf8');
+  eq(svc.includes('dshUninstallScript()'), true, '容器卸载调用完整清理脚本');
+}
+
+console.log('dsh-TUI 凭据与模型钉选');const dshCred = mergeDshCredential('DEEPSEEK_API_KEY: sk-abc\n', 'nm_localwin');
+eq(dshCred.includes('DEEPSEEK_API_KEY: sk-abc'), true, '凭据文件里用户已有条目保留');
+eq(dshCred.includes('NEXUS_API_KEY: nm_localwin'), true, '写入虚拟 Key');
+eq(mergeDshCredential(dshCred, 'nm_localwin'), dshCred, '重复写入凭据幂等');
+eq(mergeDshCredential(dshCred, 'nm_next').includes('nm_next'), true, '换 Key 时覆盖旧值');
+eq(removeDshCredential(dshCred)?.trim(), 'DEEPSEEK_API_KEY: sk-abc', '移除后只剩用户条目');
+eq(removeDshCredential(mergeDshCredential(null, 'nm_x')), null, '仅由我们创建的凭据文件移除后为空');
+
+const dshPin = mergeDshModelPin(null, 'qwen-max');
+eq(JSON.parse(dshPin).provider, 'nexus', 'model.json 钉到 nexus 路由');
+eq(JSON.parse(dshPin).model, 'qwen-max', 'model.json 记录模型名');
+eq(JSON.parse(mergeDshModelPin('{"theme":"dark"}', 'm1')).theme, 'dark', 'model.json 其它键保留');
+eq(removeDshModelPin(dshPin), null, '移除钉选后只剩我们的内容时清空');
+eq(removeDshModelPin('{"provider":"deepseek-official","model":"deepseek-chat"}')?.includes('deepseek-official'), true, '用户自己的路由不动');
+eq(isDshPinned(dshPin), true, '识别已钉选');
+eq(isDshPinned('{"provider":"deepseek-official","model":"x"}'), false, '别的路由不算已钉选');
 
 console.log(`\n${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

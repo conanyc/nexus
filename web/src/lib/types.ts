@@ -28,7 +28,7 @@ export interface AnmContainer {
   matchedBy: string | null;
   lastProbeAt: string | null;
   /** Container-level model overrides: real model names per CLI; empty means use the provider's default model */
-  modelOverrides?: Partial<Record<'claude' | 'codex' | 'kimi' | 'workbuddy', string>>;
+  modelOverrides?: Partial<Record<'claude' | 'codex' | 'kimi' | 'dsh-tui' | 'workbuddy', string>>;
   createdAt: string;
 }
 

@@ -23,6 +23,21 @@ export function resolveRoute(pathname: string): { protocol: Protocol; upstreamPa
     }
     return { protocol: 'openai', upstreamPath: rest, cli: 'workbuddy' };
   }
+  /**
+   * dsh-TUI provider routes. The client appends the endpoint to the configured baseURL, so the route registered in
+   * cordis.patch.yml points at …/dsh/v1 and requests arrive as /dsh/v1/chat/completions. A dedicated prefix keeps
+   * dsh-TUI traffic attributed separately from Kimi/other OpenAI-compatible clients sharing /openai.
+   */
+  if (pathname.startsWith('/dsh')) {
+    const rest = pathname.slice('/dsh'.length);
+    const path = rest.startsWith('/v1') ? rest : `/v1${rest}`;
+    if (path.startsWith('/v1/responses')) return { protocol: 'codex', upstreamPath: path, cli: 'dsh-tui' };
+    // Bare base (route written as …/dsh or …/dsh/v1): default to chat completions
+    if (!rest || rest === '/' || rest === '/v1' || rest === '/v1/') {
+      return { protocol: 'openai', upstreamPath: '/v1/chat/completions', cli: 'dsh-tui' };
+    }
+    return { protocol: 'openai', upstreamPath: path, cli: 'dsh-tui' };
+  }
   if (pathname.startsWith('/anthropic')) {
     return { protocol: 'anthropic', upstreamPath: pathname.slice('/anthropic'.length) || '/v1/messages', cli: 'claude' };
   }

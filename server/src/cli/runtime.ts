@@ -15,7 +15,7 @@
  * Any failed step returns a structured reason, shown verbatim by the caller; never pretend success.
  */
 import { docker } from '../docker/engine.ts';
-import { versionAtLeast } from './catalog.ts';
+import { versionAtLeast, versionPair } from './catalog.ts';
 
 export interface EnsureOutcome {
   ok: boolean;
@@ -64,6 +64,17 @@ const DL_HELPER = [
 
 /** Required Node major/minor version. Default 22.19: both Codex and the current Kimi npm packages require >= 22 */
 const NODE_TARGET = '22.19.0';
+/**
+ * Newer target for clients that outgrew Node 22: the DSH harness (`@deepseek-ai/dsh`) declares `>=24.9.0`,
+ * so dsh-TUI cannot run on the 22.x line even though the TUI package itself still accepts ^22.19.
+ */
+const NODE_TARGET_MODERN = '24.9.0';
+
+/** Which binary to provision: the minimum a client declares decides the line we download */
+export function nodeTargetFor(min: string | undefined): string {
+  const have = versionPair(min);
+  return have && have[0] >= 24 ? NODE_TARGET_MODERN : NODE_TARGET;
+}
 
 /**
  * Ensure a usable Node exists in the container (with a version of at least min).
@@ -125,13 +136,15 @@ export async function ensureNode(containerId: string, min: string | undefined, l
     return { ok: false, actions, reason: `容器架构 ${arch || '未知'} 没有对应的 Node 二进制（仅支持 x64 / arm64）。` };
   }
 
-  const dest = `/usr/local/node-${NODE_TARGET}`;
-  log('下载 Node 运行时', `${NODE_TARGET} · linux-${archName} → ${dest}`);
+  // Pick the line the client needs: Node 22 for the CLI trio, 24.9 for dsh-TUI's harness
+  const target = nodeTargetFor(min);
+  const dest = `/usr/local/node-${target}`;
+  log('下载 Node 运行时', `${target} · linux-${archName} → ${dest}`);
 
   const script = [
     'set -e',
     DL_HELPER,
-    `VER="${NODE_TARGET}"`,
+    `VER="${target}"`,
     `ARCH="${archName}"`,
     `DEST="${dest}"`,
     'TMP=/tmp/anm-node.tar.gz',
@@ -160,7 +173,7 @@ export async function ensureNode(containerId: string, min: string | undefined, l
   const mirror = r.output.match(/ANM_MIRROR=(\S+)/)?.[1];
   if (r.output.includes('ANM_NODE_OK')) {
     const v = r.output.match(/ANM_NODE_OK=(.*)/)?.[1]?.trim() ?? '';
-    actions.push(`下载 Node ${NODE_TARGET}（${mirror ?? '官方源'}）`, `软链 node/npm/npx → /usr/local/bin`, v);
+    actions.push(`下载 Node ${target}（${mirror ?? '官方源'}）`, `软链 node/npm/npx → /usr/local/bin`, v);
     return { ok: true, actions };
   }
   if (r.output.includes('ANM_DL_FAIL')) {

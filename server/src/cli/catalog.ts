@@ -12,6 +12,20 @@
  */
 import type { AICLITool } from '../domain/types.ts';
 
+/**
+ * DSH runtime version that dsh-TUI can actually run.
+ *
+ * dsh-tui 0.20.2 gates its `dsh` adapter on a hardcoded set of runtime versions
+ * (cli/adapters/dsh/index.mjs: `new Set([...])`), and that gate is narrower than the package's own
+ * peerDependencies: the set stops at 0.2.1-rc.5 while the peer range already lists 0.2.2-rc.5.
+ * Installing both at @latest therefore pulls DSH 0.2.2-rc.5 and the first run dies with
+ * `ADAPTER_UNAVAILABLE: This adapter validates DSH 0.2.0-rc.2, 0.2.1-rc.2 … 0.2.1-rc.5`.
+ * So the runtime is pinned to the newest version inside the gate.
+ *
+ * Bump this when the upstream gate widens — verify against that Set, not against the peer range.
+ */
+export const DSH_RUNTIME_PIN = '0.2.1-rc.5';
+
 export const CLI_TOOLS: AICLITool[] = [
   {
     id: 'claude',
@@ -80,6 +94,35 @@ export const CLI_TOOLS: AICLITool[] = [
     docsUrl: 'https://github.com/MoonshotAI/kimi-code',
   },
   {
+    id: 'dsh-tui',
+    name: 'dsh-TUI',
+    // The npm package exposes both `dsh-tui` and the short alias `dst`; either resolves to the same binary
+    bin: 'dsh-tui',
+    binPaths: ['$HOME/.local/bin/dst'],
+    protocol: 'openai',
+    install: {
+      manager: 'npm',
+      // Two packages: the harness runtime and the terminal front end. Both are required for the TUI to start.
+      // The TUI must carry an explicit `@latest` tag: the harness publishes prereleases only, and a bare package
+      // name resolves to `*`, which semver refuses to match against a prerelease version (ETARGET).
+      pkg: '@deepseek-harness-tui/dsh-tui@latest',
+      // pnpm is the third package: the first `dsh-tui update` bootstraps its profile through `dsh plugin`,
+      // which forwards the install to pnpm and refuses to start without it ("首次安装需要 pnpm").
+      command: `npm install -g @deepseek-ai/dsh@${DSH_RUNTIME_PIN} @deepseek-harness-tui/dsh-tui@latest pnpm`,
+    },
+    mirrorRegistry: 'https://registry.npmmirror.com',
+    // File type, but not a file we own: the provider route is spliced into the user's profile patch layer
+    // (see dshtui.ts). DSH_HOME can relocate that directory, so the concrete path is resolved per channel.
+    configType: 'file',
+    configPath: '~/.dsh/profiles/dsh-tui/cordis.patch.yml',
+    requiresRuntime: 'node',
+    // Effective floor: the TUI itself accepts ^22.19 || >=24, but the harness runtime it depends on
+    // (`@deepseek-ai/dsh`) declares >=24.9.0, so 22.x would install and then fail to start
+    minRuntime: '24.9',
+    verifyCommand: 'dsh-tui --version',
+    docsUrl: 'https://github.com/ccch1mneyyy/dsh-TUI',
+  },
+  {
     id: 'workbuddy',
     name: 'WorkBuddy',
     // Not an executable we probe: this tool's probe line reports the custom model config file,
@@ -127,6 +170,8 @@ export const ENV_TEMPLATES: Record<string, { key: string; value: string }[]> = {
   // Kimi Code CLI does not read environment variables (officially stated), so credentials can only go in config.toml.
   // Keep a PATH entry here so the binary can still be found in non-interactive shells.
   kimi: [],
+  // dsh-TUI reads its route from the profile patch layer, not from the environment
+  'dsh-tui': [],
 };
 
 /**
@@ -312,7 +357,7 @@ export function buildProbeScript(): string {
   // Extra install paths declared by tools (single-binary tools often install into their own directory and are not found when PATH is not refreshed)
   const extraPaths = [...new Set(CLI_TOOLS.flatMap((t) => t.binPaths ?? []))];
   return [
-    'for b in claude codex kimi node npm python3 pip3 pip uv base64 awk curl wget; do',
+    'for b in claude codex kimi dsh-tui dst node npm python3 pip3 pip uv base64 awk curl wget; do',
     '  p="$(command -v "$b" 2>/dev/null || true)"',
     '  echo "ANM|$b|$p"',
     'done',

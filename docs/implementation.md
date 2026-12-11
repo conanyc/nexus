@@ -14,6 +14,7 @@
 - `/anthropic/v1/messages` → `${endpoint}/v1/messages`
 - `/openai/v1/chat/completions`、`/codex/v1/responses` 同理
 - `/workbuddy/v1/chat/completions`、`/workbuddy/v1/responses` 供 WorkBuddy 自定义模型使用，分别映射到 openai 与 codex 协议（详见 9.1）
+- `/dsh/v1/chat/completions`、`/dsh/v1/responses` 供 dsh-TUI 的 provider 路由使用，分别映射到 openai 与 codex 协议（详见 9.3）
 
 端点地址已含版本段（`/v1`、`/v2`、`/v1beta`）时按实际匹配到的长度去重，不会拼出 `/v2/v1/...` 这类重复段。根路径 `/v1/*` 也可用，按路径推断协议。`npm test` 里有 143 条 URL 拼装断言盯着这条逻辑，改路径规则会立刻红。
 
@@ -89,6 +90,34 @@ WorkBuddy 的模型配置不是「一条 base + 一个 Key」，而是 `~/.workb
 - 路线顺序：官方源 → 镜像（`--registry`）→ 镜像（临时 userconfig）→ 官方原生脚本（容器 `install.sh`，本机 `install.ps1`）。第三条是把用户 `~/.npmrc` 里除 `registry` 之外的配置（代理、私有源鉴权）原样复制到临时文件、追加镜像 `registry` 后用 `--userconfig` 指定，装完即删；等价于手工改配置再改回来，但绝不落盘到用户全局配置。
 - 重试前先清理上次中断的残留：删全局前缀下本包的目录、同 scope 的平台子包与 `.staging`，只动本次要装的包。
 - 全部路线失败时，错误信息里直接给出用户实测有效的手工命令（含改回官方源那一行）。
+
+### 9.3 dsh-TUI provider 路由纳管（2026-12）
+
+dsh-TUI（DeepSeek Harness 的终端前端）的模型接入既不是环境变量，也不是单一的「base + Key」配置文件，而是分散在三个自有文件里：
+
+| 产物 | 位置 | 写入内容 |
+| --- | --- | --- |
+| provider 路由 | `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml`（`DSH_HOME` 默认 `~/.dsh`） | `llm-pi-ai.providers.nexus`：`baseURL` 指向网关 `/dsh/v1`，`apiKeyEnv: NEXUS_API_KEY`，`api: openai-completions`，`models` 列出钉选模型 |
+| 密钥 | `$DSH_HOME/.credentials.yaml`（0600，由客户端写入，Nexus 沿用同一位置） | `NEXUS_API_KEY: <虚拟 Key>` |
+| 当前选择 | `~/.dsh-tui/model.json` | `{provider: "nexus", model: "<模型>"}`，优先级高于 profile 里的默认值 |
+
+- patch 层是用户自己的 YAML：可能含 `!!js` 表达式、MCP `insert` 行、其它 provider，而且每次 `/provider` 增删都会被客户端整文件重写。因此这里**不解析、不重新序列化**：定位顶层 `- id: llm-pi-ai` 行，在 `providers:` 下按行拼接 `nexus` 条目；重复接入只替换该条目，不会产生重复键；移除时按缩进剪掉条目，剪完 `providers` 为空就删掉这一层，整行只剩骨架就删整行，用户原始内容逐字节还原。遇到单行写法（`config: { ... }`）直接报错并提示先在 `/provider` 里展开一次，不做有损改写。
+- 网关新增 `/dsh` 前缀：`/dsh/v1/chat/completions` → openai，`/dsh/v1/responses` → codex，只写到 `/dsh` 或 `/dsh/v1` 时默认 chat。dsh-TUI 的调用因此在用量里单独归因为 `dsh-tui`，不与 `/openai` 上的 Kimi 混淆。
+- 三个文件各自保留 `<文件>.bak.anm`：只有「当前内容不含我们的标记（`nexus-gateway` 注释、`NEXUS_API_KEY`、`"provider": "nexus"`）」且没有既有备份时才备份，所以重复接入不会把网关配置误存成「用户原文件」；移除时若文件里还有用户自己加的条目就按内容剪除，只有文件本来就因我们而生（剪完为空）才回滚备份或删除。
+- 客户端会热重载 patch 与 model.json，接入后无需重启进程；在会话里用 `/model` 选中 `nexus` 效果等同。
+- 安装（本机实测整条链路后的最终形态）：`npm install -g @deepseek-ai/dsh@0.2.1-rc.5 @deepseek-harness-tui/dsh-tui@latest pnpm`（钉版号即 `catalog.ts` 的 `DSH_RUNTIME_PIN`），要求 Node `^22.19 || >=24`；三个包一起装、一起卸。三个包各有原因：
+  - TUI 侧必须带显式 `@latest`：Harness 只发布预发布版本，裸包名被解析成 `*`，而 semver 的 `*` 不匹配预发布版本，直接报 `ETARGET`（实测踩到过）。元数据探测地址同理要剥掉标签，否则 `…%2fdsh-tui@latest` 在官方源与镜像都回 404，探测会把镜像误判为不可达。
+  - 运行时侧**刻意钉版**、不跟 `@latest`：dsh-tui 0.20.2 的 `dsh` 适配器在 `cli/adapters/dsh/index.mjs` 里硬编码了一份校验清单（只到 `0.2.1-rc.5`），比它自己 `peerDependencies` 声明的范围（已含 `0.2.2-rc.5`）更窄。
+  - `pnpm` 是 profile 自举的前提：全局包装的只是启动器，可运行的 TUI 在 `$DSH_HOME/profiles/dsh-tui`，由首次 `dsh-tui update` 通过 `dsh plugin` 装出来，而 `dsh plugin` 会把安装转发给 pnpm，缺了它直接拒绝启动。
+- 本机安装后还有一步「补齐运行时」（`finalizeDshInstall`），这一步解决三个实测问题：
+  - **PATH 不可见**：`dsh-tui` 从 `env.PATH` 定位引擎（`cli/adapters/dsh/locate.mjs`），而 Windows 上 npm 全局前缀常常不在 PATH 里，`dsh.cmd` 落在 TUI 永远不看的地方。步骤内把 `npm prefix -g` 前置到 PATH，并在探测脚本里同样按该前缀直接查 shim。
+  - **用户自己的终端仍找不到命令**：只在安装步骤里前置 PATH 只作用于那一个子进程，用户在 PowerShell 里敲 `dsh-tui` 依旧报 `CommandNotFoundException`（实测）。所以收尾步骤把 `npm prefix -g`、其 `bin`、`%APPDATA%\npm` 追加进**用户级持久 PATH**（只追加、去重、不重写既有条目）。同时扫描「丢失分号被粘成一条」的异常条目（形如 `…\Roaming\npmc:\Users\…`）并在详情里提示，但**不自动改写**——自动重写用户的 PATH 一旦算错，代价远大于收益。
+  - **profile 未自举**：跑一次 `update` 把 profile 落到磁盘。
+  - **update 会把引擎顶出校验清单**：`update` 会把引擎对齐到 peer 允许的最新版（`0.2.2-rc.5`），于是「自举成功」反而让下次运行报 `ADAPTER_UNAVAILABLE`（端到端复现）。所以自举时设 `DSH_TUI_UPDATE_ENGINE=0` 禁止引擎对齐，自举前若发现引擎已被顶出清单就装回钉版。
+  - PowerShell 里一律调 `npm.cmd` 而非裸 `npm`：后者会先命中 `npm.ps1`，在受限 `ExecutionPolicy` 下静默失败而退出码仍为 0。
+- 容器与本机同一套文件语义，区别只在命令通道（`/bin/sh` 与 PowerShell），两侧都用 base64 传内容以免中文被代码页破坏。
+- 「移除网关配置」与「卸载」是两件事：前者只把三个文件里我们写的内容剪掉（用户自己加的行保留）；后者额外删除真实安装。dsh-TUI 的完整卸载删：两个 npm 全局包、`dsh-tui`/`dst`/`dsh` 各后缀的 shim、profile 目录里的自举产物（`node_modules`、`package.json`、pnpm 锁文件、`.plugin-manager`），以及 Nexus 加入用户 PATH 的目录项。
+- 卸载时刻意**不删**：`~/.dsh-tui/` 整个目录（会话历史、用量、设置都在这里，只删我们写进 `model.json` 的字段）、profile 里的 `cordis.patch.yml`/`cordis.yml`（用户的配置）、`pnpm`（可能与其它工具共用）。PATH 清理同理：`%APPDATA%\npm` 常被 Claude/Codex 共用，脚本会先看目录里是否还有它们的 shim，有则保留该 PATH 项，只删确实只剩 dsh 产物的目录；`dshPathRemovals()` 是这个判断的纯函数版本，有独立断言。PowerShell 数组字面量必须写成 `@(...)`，直接插 `JSON.stringify` 的 `[...]` 会被解析成索引表达式（隔离测试抓到过）。
 
 ## 10. 依赖自动补齐
 

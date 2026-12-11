@@ -56,7 +56,7 @@ export interface AnmContainer {
 export type Protocol = 'anthropic' | 'openai' | 'codex';
 
 /** Managed clients. workbuddy is local-only: it reads ~/.workbuddy/models.json, not container env/config. */
-export type CliToolId = 'claude' | 'codex' | 'kimi' | 'workbuddy';
+export type CliToolId = 'claude' | 'codex' | 'kimi' | 'dsh-tui' | 'workbuddy';
 
 /**
  * Upstream endpoint capability. Inbound codex requests require the upstream to have the responses capability;

@@ -9,7 +9,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 
-Nexus is a desktop tool that connects AI CLIs (Claude Code, Codex CLI, Kimi CLI) running on a Windows host and inside Docker containers to a single local gateway. On the Windows host it can also take over WorkBuddy's custom model list, pulling every per-entry vendor key into the gateway. CLIs are installed on the nodes; real API keys and usage data are stored centrally on the gateway.
+Nexus is a desktop tool that connects AI CLIs (Claude Code, Codex CLI, Kimi CLI, dsh-TUI) running on a Windows host and inside Docker containers to a single local gateway. On the Windows host it can also take over WorkBuddy's custom model list, pulling every per-entry vendor key into the gateway. CLIs are installed on the nodes; real API keys and usage data are stored centrally on the gateway.
 
 ![Overview](docs/screenshots/01-overview.png)
 
@@ -33,6 +33,7 @@ The tool does not modify container images: no Dockerfile changes, no rebuilds, a
 - Auto-managed nodes: containers whose name or image matches a keyword (`builder`, `crosscompile`, etc.) join automatically
 - Simulated upstream: authentication, metering, and the dashboard work without a real key, enabling offline testing at no cost
 - WorkBuddy custom models: rewrites each entry of the user-level `~/.workbuddy/models.json` and of each project-level models.json, imports the per-entry vendor keys into the gateway, and leaves only a virtual key on the host
+- dsh-TUI: registers a provider route in `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml` pointing at `/dsh/v1`, stores the key in the credential file and pins the default model in `~/.dsh-tui/model.json`; every change is reversible
 
 ## Getting started
 
@@ -87,7 +88,7 @@ flowchart TB
     end
 
     subgraph GATEWAY["AI gateway - :8899"]
-        EP["/anthropic · /openai/v1 · /codex/v1 · /workbuddy/v1"]
+        EP["/anthropic · /openai/v1 · /codex/v1 · /dsh/v1 · /workbuddy/v1"]
         INJ["virtual key -> real key injection"]
         MET["SSE passthrough + token metering"]
         EP --> INJ --> MET

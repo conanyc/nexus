@@ -2,6 +2,7 @@
  * Persistence of container runtime state (managed flag, CLI status, virtual key).
  */
 import { db, nowIso } from '../db.ts';
+import { OVERRIDE_TOOLS } from '../cli/model-choice.ts';
 import type { AnmContainer, CliStatus, ContainerStatus } from '../domain/types.ts';
 
 interface Row {
@@ -27,7 +28,9 @@ function parseOverrides(raw: string | null): AnmContainer['modelOverrides'] {
     const obj = JSON.parse(raw);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
     const out: AnmContainer['modelOverrides'] = {};
-    for (const k of ['claude', 'codex', 'kimi'] as const) {
+    // Derived from the same list the writers use; a hardcoded subset here silently drops newer tools
+    // (dsh-tui's selection saved fine but never came back, so the UI showed "follow provider default")
+    for (const k of OVERRIDE_TOOLS) {
       if (typeof obj[k] === 'string' && obj[k].trim()) out[k] = obj[k].trim();
     }
     return out;

@@ -14,6 +14,7 @@ The endpoint prefix determines the protocol and the upstream path rewrite rule:
 - `/anthropic/v1/messages` → `${endpoint}/v1/messages`
 - Same for `/openai/v1/chat/completions` and `/codex/v1/responses`
 - `/workbuddy/v1/chat/completions` and `/workbuddy/v1/responses` serve WorkBuddy custom models and map to the openai and codex protocols respectively (see 9.1)
+- `/dsh/v1/chat/completions` and `/dsh/v1/responses` serve dsh-TUI provider routes and map to the openai and codex protocols respectively (see 9.3)
 
 When the endpoint address already contains a version segment (`/v1`, `/v2`, `/v1beta`), duplicates are removed by the actually matched length, so no duplicated segment like `/v2/v1/...` is produced. The root path `/v1/*` also works, with the protocol inferred from the path. `npm test` contains 143 URL-assembly assertions guarding this logic; changing the path rules will fail them immediately.
 
@@ -89,6 +90,34 @@ Installing Claude Code (Codex is npm-distributed too, so the same applies) from 
 - Route order: official → mirror (`--registry`) → mirror (throwaway userconfig) → official native script (`install.sh` in a container, `install.ps1` on Windows). The third route copies the user's `~/.npmrc` minus `registry` (proxy, private-registry auth) into a temp file, appends the mirror `registry`, and points `--userconfig` at it; the file is deleted afterwards. Same effect as editing the config by hand and reverting it, but the user's global npm config is never written.
 - Before each retry, the leftovers of the interrupted run are cleaned: the package directory, sibling platform packages under the same scope, and `.staging` — only for the package being installed.
 - When every route fails, the error message includes the manual commands that are known to work, including the line that restores the official registry.
+
+### 9.3 dsh-TUI provider routes (2026-12)
+
+dsh-TUI (the terminal front end for DeepSeek Harness) takes neither an environment variable nor a single "base + key" file. Its model access is spread over three files it owns:
+
+| Artifact | Location | What we write |
+| --- | --- | --- |
+| Provider route | `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml` (`DSH_HOME` defaults to `~/.dsh`) | `llm-pi-ai.providers.nexus`: `baseURL` pointing at the gateway `/dsh/v1`, `apiKeyEnv: NEXUS_API_KEY`, `api: openai-completions`, `models` listing the pinned model |
+| Credential | `$DSH_HOME/.credentials.yaml` (0600) | `NEXUS_API_KEY: <virtual key>` |
+| Active choice | `~/.dsh-tui/model.json` | `{provider: "nexus", model: "<model>"}`, which outranks the profile default |
+
+- The patch layer belongs to the user: it may hold `!!js` expressions, MCP `insert` rows and other providers, and the client rewrites the whole file on every `/provider` change. So it is **never parsed and re-serialized**: we locate the top-level `- id: llm-pi-ai` row, splice a `nexus` entry under `providers:` line by line, and leave the rest byte for byte. Reconnecting replaces that entry only (no duplicate keys); removing cuts the entry by indentation, drops the `providers:` level when it becomes empty, drops the whole row when nothing but the skeleton is left, and so restores the user's original file exactly. A flow-style `config: { ... }` is rejected with an actionable message instead of being rewritten lossily.
+- A dedicated `/dsh` prefix was added: `/dsh/v1/chat/completions` → openai, `/dsh/v1/responses` → codex, and a bare `/dsh` or `/dsh/v1` defaults to chat. dsh-TUI usage is therefore attributed to `dsh-tui` instead of mixing with Kimi on `/openai`.
+- Each of the three files keeps a `<file>.bak.anm` backup, written only when the current content lacks our markers (`nexus-gateway` comment, `NEXUS_API_KEY`, `"provider": "nexus"`) and no backup exists yet — so reconnecting never saves the gateway config as "the user's original". On removal the file is edited in place when the user added entries after the takeover; the backup is restored (or the file deleted) only when the file existed solely because of us.
+- The client hot-reloads both the patch and `model.json`; no restart is needed, and picking `nexus` in `/model` has the same effect.
+- Install (the final shape, after running the whole chain on a real Windows box): `npm install -g @deepseek-ai/dsh@0.2.1-rc.5 @deepseek-harness-tui/dsh-tui@latest pnpm` (the pinned version is `DSH_RUNTIME_PIN` in `catalog.ts`), which requires Node `^22.19 || >=24`; all three packages are installed and removed together, each for its own reason:
+  - The TUI side needs the explicit `@latest` tag: the harness publishes prereleases only, and a bare package name resolves to `*`, which semver will not match against a prerelease (fails with `ETARGET`, observed). The packument probe must strip the tag too — `…%2fdsh-tui@latest` answers 404 on both npmjs and the mirror, so the probe used to call the mirror unreachable.
+  - The runtime side is deliberately pinned instead of following `@latest`: dsh-tui 0.20.2 hardcodes a validated-runtime list in `cli/adapters/dsh/index.mjs` (stopping at `0.2.1-rc.5`) that is narrower than its own `peerDependencies` (which already list `0.2.2-rc.5`).
+  - `pnpm` gates the profile bootstrap: the global package is only a launcher, the runnable TUI lives in `$DSH_HOME/profiles/dsh-tui` and is installed by the first `dsh-tui update` through `dsh plugin`, which forwards the install to pnpm and refuses to start without it.
+- The host install also runs a "finalize runtime" step (`finalizeDshInstall`), which addresses three problems observed in practice:
+  - **Invisible on PATH**: dsh-TUI locates its engine from `env.PATH` (`cli/adapters/dsh/locate.mjs`), while npm's global prefix is often absent from PATH on Windows, so `dsh.cmd` lands where the TUI never looks. The step prepends `npm prefix -g` to PATH and the probe looks the shims up in that prefix directly.
+  - **Still missing in the user's own terminal**: prepending PATH inside the install step only affects that child process, so typing `dsh-tui` in PowerShell still raised `CommandNotFoundException` (observed). The finalize step therefore appends `npm prefix -g`, its `bin`, and `%APPDATA%\npm` to the **persistent user PATH** (append only, deduplicated, existing entries never rewritten). It also scans for entries where a lost semicolon glued two paths together (e.g. `…\Roaming\npmc:\Users\…`) and reports them, but deliberately does **not** rewrite them — a wrong automatic PATH rewrite costs far more than it saves.
+  - **Profile never bootstrapped**: one `update` run materializes the profile.
+  - **`update` pushes the engine past the gate**: it aligns the engine to the newest peer-allowed version (`0.2.2-rc.5`), so a "successful" bootstrap makes the next run fail with `ADAPTER_UNAVAILABLE` (reproduced end to end). The bootstrap therefore sets `DSH_TUI_UPDATE_ENGINE=0`, and an engine already past the gate is reinstalled at the pinned version first.
+  - PowerShell always calls `npm.cmd`, never bare `npm`: the latter resolves to `npm.ps1` first and silently no-ops under a restrictive `ExecutionPolicy` while still exiting 0.
+- Containers and the Windows host share the same file semantics and differ only in the command channel (`/bin/sh` vs PowerShell); both move file contents as base64 so non-ASCII text survives the code page.
+- "Remove gateway config" and "uninstall" are different operations: the former only splices our fields out of the three files (the user's own lines stay); the latter additionally removes the real install. A full dsh-TUI uninstall deletes both npm global packages, the `dsh-tui`/`dst`/`dsh` shims in every suffix, the bootstrap artifacts inside the profile directory (`node_modules`, `package.json`, pnpm lockfiles, `.plugin-manager`), and the PATH directories Nexus added.
+- Deliberately NOT deleted: the whole `~/.dsh-tui/` directory (session history, usage and settings live there — only our fields in `model.json` are removed), `cordis.patch.yml`/`cordis.yml` in the profile (user config), and `pnpm` (may be shared). PATH cleanup follows the same rule: `%APPDATA%\npm` often hosts Claude/Codex, so the script checks for their shims and keeps the entry when they are present, removing only directories left with dsh artifacts. `dshPathRemovals()` is the pure-function form of that decision and has its own assertions. PowerShell array literals must be `@(...)`; inserting `JSON.stringify`'s `[...]` directly parses as an index expression (caught by an isolated test).
 
 ## 10. Automatic Dependency Provisioning
 
