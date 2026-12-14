@@ -44,6 +44,16 @@ Manually set `package.json`'s `version` to the target version (e.g. `0.2.0`). Th
 
 By default the script stages all uncommitted changes (`git add -A`) and commits them as `chore(release): vX.Y.Z`. To publish only already-committed content, pass `--no-commit` (the working tree must then be clean).
 
+## 1.5 Packaging Locally (no release)
+
+To produce installers without committing or publishing, run `npm run dist`; for an unpacked directory only,
+`npm run desktop:pack`. Both call `scripts/pack.mjs`, which uses the same isolation strategy as the release
+script: build into `.release-build/run-<timestamp>`, copy the resulting exes back to `release/`, and sweep
+legacy `win-unpacked*` intermediates left in `release/`.
+
+Do not invoke `electron-builder` directly: `electron-builder.yml` pins `directories.output` to `release`, so a
+direct run mixes artifacts with previous builds and frequently hits a locked `win-unpacked.tmp` (EBUSY).
+
 ## 2. Preview First
 
 Strongly recommended: dry-run prints every command that would run, with **no build, no commit, no network calls**:
@@ -101,6 +111,6 @@ npm run release -- --publish-only
   - The script validates the credential before packaging (`GET /repos/:owner/:repo`) and exits immediately if the permission is missing, so you don't waste a full build.
 - **Push succeeded but upload failed**: the tag and exes are already in place — no need to delete the tag. Run `npm run release -- --publish-only`: it skips build/commit/tag/push and only creates the Release and uploads the exes already in `release/`. A partially created Release is reused and already-uploaded assets are skipped. Network failures print the underlying `cause` and retry three times.
 - **No build artifacts**: check `node scripts/build.mjs` and the targets in `electron-builder.yml`.
-- **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**: the old script reused a fixed output dir, so a locked leftover from a failed run broke the build. The current script uses a timestamped child dir — just retry. If it persists, close Nexus and any Explorer window open on that folder.
+- **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**: reusing a fixed output dir means a locked leftover from a failed run breaks the next build. Both `npm run release` and `npm run dist` now build into a timestamped child dir — just retry. Seeing this usually means `electron-builder` was run directly, bypassing the scripts. If it persists, close Nexus and any Explorer window open on that folder.
 
 The temporary build directory `.release-build/` is in `.gitignore` and never enters the repo; `release/` is ignored as well, so exes are distributed only via GitHub Releases.

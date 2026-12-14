@@ -44,6 +44,12 @@ $env:GH_TOKEN = "github_pat_xxxx"
 
 脚本默认会把所有未提交改动（`git add -A`）一起提交，提交信息为 `chore(release): vX.Y.Z`。如果只想发布已提交的内容，加 `--no-commit`（此时工作区必须干净）。
 
+## 1.5 只在本机打包（不发版）
+
+只想产出安装包、不提交也不发布时用 `npm run dist`；只要解包目录用 `npm run desktop:pack`。两者都调用 `scripts/pack.mjs`，与发版脚本采用同一套隔离策略：每次输出到 `.release-build/run-<时间戳>`，完成后把 exe 回拷到 `release/`，并顺带清理 `release/` 下历史遗留的 `win-unpacked*` 等中间目录。
+
+不要绕开它直接执行 `electron-builder`：`electron-builder.yml` 把 `directories.output` 固定为 `release`，直跑会与历史产物混放，且极易撞上被锁的 `win-unpacked.tmp` 而报 `EBUSY`。
+
 ## 2. 先预览
 
 强烈建议先跑一次 dry-run。它逐行打印将要执行的命令，**不打包、不提交、不联网**：
@@ -101,6 +107,6 @@ npm run release -- --publish-only
   - 脚本会在打包前先校验凭证（`GET /repos/:owner/:repo`），权限不足会立即退出，不会白等一次完整打包。
 - **push 成功但 Release 上传失败**：tag 与 exe 都已就位，无需删 tag 重打。用 `npm run release -- --publish-only` 补发：它跳过打包/commit/tag/push，只创建 Release 并上传 `release/` 里已有的 exe；若 Release 已部分创建会复用，已上传的资产会跳过。网络类失败会打印具体 `cause` 并自动重试 3 次。
 - **打包产物为空**：检查 `node scripts/build.mjs` 是否成功，以及 `electron-builder.yml` 的 target 配置。
-- **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**：旧脚本复用固定输出目录时，上次失败残留的文件被锁。新脚本已改用时间戳子目录，重跑即可；若仍出现，关闭 Nexus 与资源管理器中打开该目录的窗口后再试。
+- **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**：复用固定输出目录时，上次失败残留的文件被锁。`npm run release` 与 `npm run dist` 都已改用时间戳子目录，重跑即可；该报错通常意味着绕过了脚本直接跑 `electron-builder`。若仍出现，关闭 Nexus 与资源管理器中打开该目录的窗口后再试。
 
 打包临时目录 `.release-build/` 已加入 `.gitignore`，不会进仓库；`release/` 整个目录也被忽略，exe 只通过 GitHub Release 分发。

@@ -876,16 +876,19 @@ eq(isDshPinned('{"provider":"deepseek-official","model":"x"}'), false, '别的�
 
 console.log('版本读取（源码态 / 打包态）');
 {
+  // Read the expected value from the manifest instead of pinning a literal: the version changes every
+  // release, and a hardcoded expectation turns a routine bump into a false failure.
+  const manifestVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
   const original = process.env.ANM_VERSION;
   try {
     delete process.env.ANM_VERSION;
-    eq(appVersion(), '0.1.2', '源码态从 package.json 读到版本');
+    eq(appVersion(), manifestVersion, '源码态从 package.json 读到版本');
     process.env.ANM_VERSION = '9.8.7';
     eq(appVersion(), '9.8.7', '打包态用主进程传入的 ANM_VERSION');
-    process.env.ANM_VERSION = '  0.1.2  ';
-    eq(appVersion(), '0.1.2', '环境变量去掉首尾空格');
+    process.env.ANM_VERSION = '  9.8.7  ';
+    eq(appVersion(), '9.8.7', '环境变量去掉首尾空格');
     process.env.ANM_VERSION = '   ';
-    eq(appVersion(), '0.1.2', '空白环境变量被忽略并回退到文件');
+    eq(appVersion(), manifestVersion, '空白环境变量被忽略并回退到文件');
     eq(typeof versionInfo().electron === 'string' || versionInfo().electron === null, true, 'versionInfo 不抛异常');
   } finally {
     if (original === undefined) delete process.env.ANM_VERSION;
