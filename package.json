@@ -2,7 +2,7 @@
   "name": "ai-node-manager",
   "productName": "Nexus",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Nexus —— Windows 本机与 Docker 节点的 AI CLI 统一管控中枢",
   "author": "YHX",
   "type": "module",

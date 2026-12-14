@@ -48,6 +48,39 @@ function step(msg) {
   console.log(`\n[release] ${msg}`);
 }
 
+/**
+ * Remove a build temp directory without failing the release.
+ *
+ * On Windows, electron-builder and Defender keep short-lived handles on newly written files under
+ * win-unpacked, so a single rmSync can raise EPERM even though nothing is permanently locked. The
+ * directory is gitignored, so a leftover copy is harmless — retry briefly, then warn and continue
+ * instead of aborting after the exes were already copied to release/.
+ */
+function removeTempDir(dir, { attempts = 4, pauseMs = 800 } = {}) {
+  const sleep = (ms) => {
+    // Atomics.wait keeps the event loop free of timers and works in plain Node on Windows
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  };
+  for (let i = 0; i < attempts; i++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      if (!fs.existsSync(dir)) return true;
+    } catch (e) {
+      if (i === attempts - 1) {
+        console.warn(`[release] 警告：临时目录 ${path.relative(ROOT, dir)} 清理失败（${e.code ?? e.message}）。`);
+        console.warn('  该目录已在 .gitignore 中，不影响发版；下次构建开头会再次尝试清理。');
+        return false;
+      }
+      sleep(pauseMs);
+    }
+  }
+  if (fs.existsSync(dir)) {
+    console.warn(`[release] 警告：临时目录 ${path.relative(ROOT, dir)} 仍存在，已忽略并继续发版。`);
+    return false;
+  }
+  return true;
+}
+
 /** Read github.com credentials from the Git credential manager (GCM / cache or another helper) */
 function ghTokenFromGit() {
   const r = spawnSync('git', ['credential', 'fill'], {
@@ -177,7 +210,7 @@ async function main() {
   // ---------- Build ----------
   step(`打包 exe（临时目录 ${path.relative(ROOT, TMP_OUT)}，避免文件锁）`);
   if (!DRY) {
-    fs.rmSync(TMP_OUT, { recursive: true, force: true });
+    removeTempDir(TMP_OUT);
     fs.mkdirSync(TMP_OUT, { recursive: true });
     // Clear NODE_OPTIONS injected by WorkBuddy during the build, and use the Electron mirrors uniformly
     process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
@@ -208,8 +241,8 @@ async function main() {
       fs.copyFileSync(path.join(TMP_OUT, name), path.join(ROOT, 'release', name));
       console.log(`  release/${name}`);
     }
-    // Remove the temp dir before any git operation so git add -A cannot pick it up
-    fs.rmSync(TMP_OUT, { recursive: true, force: true });
+    // Best-effort cleanup: the dir is gitignored, so stale handles must not abort tag/push
+    removeTempDir(TMP_OUT);
   }
 
   // ---------- Commit / tag / push ----------
