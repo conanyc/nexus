@@ -161,6 +161,12 @@ version and returns a structured result.
 - Results appear in the About panel: version badge, publish date, release notes and asset download links.
   `target="_blank"` links are routed to the system browser by the desktop shell's `setWindowOpenHandler`, so
   the management UI is never replaced.
+- Version lookup must handle two layouts: from source, `server/src/api/system.ts` can read
+  `../../../package.json`; packaged, `server.mjs` sits in `<install-dir>/resources/server/` so that relative
+  path resolves to the install directory's parent (observed as `D:\softwares\package.json`), and plain Node
+  (`ELECTRON_RUN_AS_NODE`) cannot read the manifest inside app.asar. The Electron main process therefore passes
+  `app.getVersion()` via `ANM_VERSION`; `appVersion()` prefers it, then tries a few candidate paths and finally
+  returns `0.0.0`. It never throws — otherwise both `/version` and `/update-check` would fail with 500.
 
 ## 13. Qianfan Price Auto-Sync
 

@@ -146,6 +146,7 @@ cp secret.key secret.key.bak        # 与 anm.db 必须成对备份
 | 点「卸载」后会话历史没了 | 卸载不会删 `~/.dsh-tui/`；若历史丢失，是客户端自己的清理行为 | 该目录按设计保留，Nexus 只删 `model.json` 里自己写的字段 |
 | Docker CLI 卡住但页面正常 | Docker Desktop 容器生命周期接口阻塞（读接口正常） | 重启 Docker Desktop；本应用走 Engine API，不受 CLI 阻塞影响 |
 | 端口占用 | 8789 / 8899 被占 | 改 `settings.json` 的 `apiPort` / `gatewayPort` 后重启 |
+| 检查更新报 `ENOENT ... package.json`（如 `D:\softwares\package.json`） | 旧版本在打包态用相对路径读 manifest，解析到安装目录上一级；纯 Node 又读不到 asar 内文件 | 升级到含此修复的版本；主进程已改为通过 `ANM_VERSION` 传入版本号，读取失败也不再抛异常 |
 | 检查更新提示「无法连接 GitHub」或超时 | 服务端访问 `api.github.com` 受阻（企业网络 / 代理未通）；检查按 8 秒超时 | 为应用进程配置可用的网络出口后重试；检查为只读、不需要 GitHub Token |
 | 检查更新显示最新版本低于当前版本 | Release 尚未发布：发版先打 tag，Release 与 exe 上传在最后一步 | 属预期；以 GitHub Release 页面为准，本地领先表示工作区版本尚未发布 |
 

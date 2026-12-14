@@ -152,6 +152,7 @@ dsh-TUI（DeepSeek Harness 的终端前端）的模型接入既不是环境变�
 - 请求为只读、无需 Token：公开 Release 不需要凭证，因此客户端与服务端的检查过程都不接触 GitHub 凭据。带 `User-Agent` 与 API 版本头，8 秒超时。
 - 网络失败、限流（HTTP 403）、仓库尚无 Release（404）都作为 `error` 字段随 `200` 返回，由 UI 就地展示；不向前端抛出原始异常，避免代理信息泄漏。
 - 结果在"关于"面板展开显示：版本徽章、发布时间、Release 说明与资产下载链接。`target="_blank"` 外链由桌面壳的 `setWindowOpenHandler` 转到系统浏览器，不会替换管理界面。
+- 版本号读取必须兼容两种布局：源码态 `server/src/api/system.ts` 可用 `../../../package.json`；打包态 `server.mjs` 位于 `<安装目录>/resources/server/`，该相对路径会解析到安装目录的上一级（实测报 `D:\softwares\package.json`），且服务端以 `ELECTRON_RUN_AS_NODE` 纯 Node 运行、读不到 asar 内的 manifest。因此 Electron 主进程把 `app.getVersion()` 经 `ANM_VERSION` 环境变量传给服务端，`appVersion()` 优先用它，再依次尝试几个候选路径，最后回退 `0.0.0`，**任何情况下都不抛异常**——否则 `/version` 与 `/update-check` 会一起 500。
 
 ## 13. 千帆价格自动同步
 

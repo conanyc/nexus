@@ -119,6 +119,9 @@ function startServer() {
       ANM_DATA_DIR: paths.data,
       ANM_WEB_DIST: paths.web,
       ANM_DESKTOP: '1',
+      // The server runs as plain Node and cannot read package.json from inside app.asar. Pass the
+      // authoritative version from the main process (Electron reads it from the packed manifest).
+      ANM_VERSION: app.getVersion(),
     },
   });
 

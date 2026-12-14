@@ -84,6 +84,7 @@ import {
   UPDATE_REPO,
   versionFromTag,
 } from '../server/src/api/updates.ts';
+import { appVersion, versionInfo } from '../server/src/api/system.ts';
 import {
   DSH_CRED_REL,
   DSH_HOME_LABEL,
@@ -872,6 +873,27 @@ eq(removeDshModelPin(dshPin), null, '移除钉选后只剩我们的内容时清�
 eq(removeDshModelPin('{"provider":"deepseek-official","model":"deepseek-chat"}')?.includes('deepseek-official'), true, '用户自己的路由不动');
 eq(isDshPinned(dshPin), true, '识别已钉选');
 eq(isDshPinned('{"provider":"deepseek-official","model":"x"}'), false, '别的路由不算已钉选');
+
+console.log('版本读取（源码态 / 打包态）');
+{
+  const original = process.env.ANM_VERSION;
+  try {
+    delete process.env.ANM_VERSION;
+    eq(appVersion(), '0.1.2', '源码态从 package.json 读到版本');
+    process.env.ANM_VERSION = '9.8.7';
+    eq(appVersion(), '9.8.7', '打包态用主进程传入的 ANM_VERSION');
+    process.env.ANM_VERSION = '  0.1.2  ';
+    eq(appVersion(), '0.1.2', '环境变量去掉首尾空格');
+    process.env.ANM_VERSION = '   ';
+    eq(appVersion(), '0.1.2', '空白环境变量被忽略并回退到文件');
+    eq(typeof versionInfo().electron === 'string' || versionInfo().electron === null, true, 'versionInfo 不抛异常');
+  } finally {
+    if (original === undefined) delete process.env.ANM_VERSION;
+    else process.env.ANM_VERSION = original;
+  }
+  const desktop = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  eq(desktop.includes('ANM_VERSION: app.getVersion()'), true, '主进程把权威版本传给服务端');
+}
 
 console.log('GitHub Release 更新检查');
 eq(UPDATE_REPO, 'conanyc/nexus', '仓库常量与发版脚本的 origin 一致');

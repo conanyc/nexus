@@ -20,12 +20,42 @@ export interface VersionInfo {
   startedAt: string;
 }
 
+/**
+ * Resolve the running version without ever throwing.
+ *
+ * Layout differs by launch mode:
+ *  - from source: server/src/api/system.ts -> ../../../package.json
+ *  - desktop: server.mjs is in `<app>/resources/server/`, and package.json lives inside app.asar,
+ *    which plain Node (ELECTRON_RUN_AS_NODE) cannot read. The Electron main process passes the
+ *    authoritative version via ANM_VERSION (app.getVersion() reads the packed manifest).
+ *
+ * The old single relative path resolved to `<install-dir>/../package.json` in packaged mode
+ * (e.g. D:\softwares\package.json) and threw ENOENT, breaking both /version and /update-check.
+ */
+export function appVersion(): string {
+  const fromEnv = process.env.ANM_VERSION?.trim();
+  if (fromEnv) return fromEnv;
+
+  const candidates = [
+    path.resolve(import.meta.dirname, '../../../package.json'),
+    // Portable / unpacked layouts keep a manifest next to resources
+    path.resolve(import.meta.dirname, '../../package.json'),
+    path.resolve(import.meta.dirname, '../package.json'),
+  ];
+  for (const p of candidates) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(p, 'utf8')) as { version?: unknown };
+      if (typeof pkg.version === 'string' && pkg.version.trim()) return pkg.version.trim();
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return '0.0.0';
+}
+
 export function versionInfo(): VersionInfo {
-  const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../../../package.json'), 'utf8')) as {
-    version: string;
-  };
   return {
-    version: pkg.version,
+    version: appVersion(),
     platform: process.platform,
     arch: process.arch,
     node: process.version,
