@@ -61,8 +61,8 @@ npm run release
 What happens:
 
 1. Preflight: version format, GitHub remote, tag conflicts, credentials, working tree, and whether `Nexus.exe` is running (if so, exit it first to avoid file locks).
-2. Build: clear `NODE_OPTIONS`, regenerate icons, build frontend/backend, and have electron-builder output to the temporary directory `.release-build`.
-3. Copy both exes into `release/`, then delete the temporary directory.
+2. Build: clear `NODE_OPTIONS`, regenerate icons, build frontend/backend, and have electron-builder output to `.release-build/run-<timestamp>`. Every build gets a fresh child directory and the script tries to sweep old ones, so leftovers from a failed run (notably `win-unpacked.tmp`, which caused `EBUSY: default_app.asar`) can no longer block the current build.
+3. Copy both exes into `release/`, then delete this run's directory. Failure is warning-only: the directory is gitignored and does not affect tag/push/Release.
 4. `git add -A` → `git commit` (if changed) → `git tag -a vX.Y.Z` → `git push origin main` → `git push origin vX.Y.Z`.
 5. Call the GitHub REST API to create a Release and upload `Nexus-Setup-X.Y.Z.exe` and `Nexus-Portable-X.Y.Z.exe`.
 6. Print the Release page URL.
@@ -95,5 +95,6 @@ npm run release -- --skip-publish
   - The script validates the credential before packaging (`GET /repos/:owner/:repo`) and exits immediately if the permission is missing, so you don't waste a full build.
 - **Push succeeded but upload failed**: the tag is already on the remote; create the Release manually on GitHub, or delete the remote tag and rerun.
 - **No build artifacts**: check `node scripts/build.mjs` and the targets in `electron-builder.yml`.
+- **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**: the old script reused a fixed output dir, so a locked leftover from a failed run broke the build. The current script uses a timestamped child dir — just retry. If it persists, close Nexus and any Explorer window open on that folder.
 
 The temporary build directory `.release-build/` is in `.gitignore` and never enters the repo; `release/` is ignored as well, so exes are distributed only via GitHub Releases.

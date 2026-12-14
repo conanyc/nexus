@@ -61,8 +61,8 @@ npm run release
 执行流程：
 
 1. 预检：版本号格式、GitHub 远端、tag 是否冲突、凭证、工作区状态、Nexus.exe 是否在运行（在运行时会提示先退出，避免 exe 被占用）。
-2. 打包：清空 `NODE_OPTIONS`，生成图标，构建前后端，electron-builder 输出到临时目录 `.release-build`。
-3. 回拷两个 exe 到 `release/`，删除临时目录。
+2. 打包：清空 `NODE_OPTIONS`，生成图标，构建前后端，electron-builder 输出到 `.release-build/run-<时间戳>`。每次构建用全新子目录并尝试清理历史残留，因此上次失败遗留的 `win-unpacked.tmp`（曾导致 `EBUSY: default_app.asar`）不会再阻塞本次打包。
+3. 回拷两个 exe 到 `release/`，删除本次临时目录；删除失败仅警告，因为该目录已被 gitignore 忽略，不影响 tag/push/Release。
 4. `git add -A` → `git commit`（若有改动）→ `git tag -a vX.Y.Z` → `git push origin main` → `git push origin vX.Y.Z`。
 5. 调用 GitHub REST API 创建 Release，上传 `Nexus-Setup-X.Y.Z.exe` 与 `Nexus-Portable-X.Y.Z.exe`。
 6. 输出 Release 页面链接。
@@ -95,5 +95,6 @@ npm run release -- --skip-publish
   - 脚本会在打包前先校验凭证（`GET /repos/:owner/:repo`），权限不足会立即退出，不会白等一次完整打包。
 - **push 成功但 Release 上传失败**：tag 已推到远端，可到 GitHub 页面手动补建 Release，或修复后重跑（需先删远端 tag）。
 - **打包产物为空**：检查 `node scripts/build.mjs` 是否成功，以及 `electron-builder.yml` 的 target 配置。
+- **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**：旧脚本复用固定输出目录时，上次失败残留的文件被锁。新脚本已改用时间戳子目录，重跑即可；若仍出现，关闭 Nexus 与资源管理器中打开该目录的窗口后再试。
 
 打包临时目录 `.release-build/` 已加入 `.gitignore`，不会进仓库；`release/` 整个目录也被忽略，exe 只通过 GitHub Release 分发。

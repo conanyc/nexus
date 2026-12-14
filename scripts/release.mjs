@@ -30,7 +30,10 @@ const args = process.argv.slice(2);
 const DRY = args.includes('--dry-run');
 const SKIP_PUBLISH = args.includes('--skip-publish');
 const NO_COMMIT = args.includes('--no-commit');
-const TMP_OUT = path.join(ROOT, '.release-build');
+// Each run gets a fresh child directory. Reusing a fixed output dir lets a stale/locked
+// `win-unpacked.tmp` from a previous failed build break electron-builder with EBUSY.
+const TMP_ROOT = path.join(ROOT, '.release-build');
+const TMP_OUT = path.join(TMP_ROOT, `run-${Date.now()}`);
 
 const notesIdx = args.indexOf('--notes');
 if (notesIdx >= 0 && (!args[notesIdx + 1] || args[notesIdx + 1].startsWith('--'))) {
@@ -49,36 +52,30 @@ function step(msg) {
 }
 
 /**
- * Remove a build temp directory without failing the release.
- *
- * On Windows, electron-builder and Defender keep short-lived handles on newly written files under
- * win-unpacked, so a single rmSync can raise EPERM even though nothing is permanently locked. The
- * directory is gitignored, so a leftover copy is harmless — retry briefly, then warn and continue
- * instead of aborting after the exes were already copied to release/.
+ * Remove a build temp directory with retries (Windows Defender / electron-builder hold short-lived
+ * handles on freshly written files). Cleanup is always best-effort: the directory is gitignored and
+ * each run uses a fresh child dir, so a locked leftover cannot block the current build.
  */
 function removeTempDir(dir, { attempts = 4, pauseMs = 800 } = {}) {
   const sleep = (ms) => {
     // Atomics.wait keeps the event loop free of timers and works in plain Node on Windows
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   };
+  let lastError = '';
   for (let i = 0; i < attempts; i++) {
     try {
       fs.rmSync(dir, { recursive: true, force: true });
       if (!fs.existsSync(dir)) return true;
+      lastError = '目录仍存在';
     } catch (e) {
-      if (i === attempts - 1) {
-        console.warn(`[release] 警告：临时目录 ${path.relative(ROOT, dir)} 清理失败（${e.code ?? e.message}）。`);
-        console.warn('  该目录已在 .gitignore 中，不影响发版；下次构建开头会再次尝试清理。');
-        return false;
-      }
-      sleep(pauseMs);
+      lastError = e.code ?? e.message ?? String(e);
     }
+    if (i < attempts - 1) sleep(pauseMs);
   }
-  if (fs.existsSync(dir)) {
-    console.warn(`[release] 警告：临时目录 ${path.relative(ROOT, dir)} 仍存在，已忽略并继续发版。`);
-    return false;
-  }
-  return true;
+  const rel = path.relative(ROOT, dir);
+  console.warn(`[release] 警告：临时目录 ${rel} 清理失败（${lastError}）。`);
+  console.warn('  该目录已在 .gitignore 中，不影响发版；下次构建会再次尝试清理。');
+  return false;
 }
 
 /** Read github.com credentials from the Git credential manager (GCM / cache or another helper) */
@@ -210,7 +207,17 @@ async function main() {
   // ---------- Build ----------
   step(`打包 exe（临时目录 ${path.relative(ROOT, TMP_OUT)}，避免文件锁）`);
   if (!DRY) {
-    removeTempDir(TMP_OUT);
+    // Fresh directory per run: no stale win-unpacked.tmp can collide. Best-effort sweep of old runs,
+    // but never fatal here — a locked leftover from an earlier crash must not block a new build.
+    if (fs.existsSync(TMP_ROOT)) {
+      // Legacy builds used .release-build directly; sweep those artifacts too (win-unpacked.tmp in
+      // particular is what caused the EBUSY failure). Never fatal: a locked leftover cannot block us now.
+      for (const old of fs.readdirSync(TMP_ROOT)) {
+        if (/^run-\d+$/.test(old) || ['win-unpacked', 'win-unpacked.tmp', 'builder-effective-config.yaml'].includes(old)) {
+          removeTempDir(path.join(TMP_ROOT, old));
+        }
+      }
+    }
     fs.mkdirSync(TMP_OUT, { recursive: true });
     // Clear NODE_OPTIONS injected by WorkBuddy during the build, and use the Electron mirrors uniformly
     process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
