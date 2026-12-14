@@ -34,6 +34,18 @@ interface VersionInfo {
   uptimeSeconds: number;
   startedAt: string;
 }
+interface UpdateInfo {
+  current: string;
+  available: boolean | null;
+  latest: string | null;
+  tag: string | null;
+  url: string | null;
+  publishedAt: string | null;
+  notes: string | null;
+  assets: { name: string; size: number; downloadUrl: string }[];
+  error: string | null;
+  checkedAt: string;
+}
 interface LogRow {
   ts: string;
   level: string;
@@ -63,6 +75,8 @@ export function SettingsPage({ refresh }: PageProps) {
   const [confirmPrune, setConfirmPrune] = useState(false);
 
   const [version, setVersion] = useState<VersionInfo | null>(null);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [logs, setLogs] = useState<LogRow[]>([]);
   const [logLevel, setLogLevel] = useState('');
   const [confirmRestore, setConfirmRestore] = useState<string | null>(null);
@@ -79,6 +93,21 @@ export function SettingsPage({ refresh }: PageProps) {
     void api.get<VersionInfo>('/api/system/version').then(setVersion).catch(() => setVersion(null));
     void loadLogs();
   }, []);
+
+  const checkUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const info = await api.get<UpdateInfo>('/api/system/update-check');
+      setUpdate(info);
+      if (info.error) toast.push(info.error, 'error');
+      else if (info.available === false) toast.push(tr("当前已是最新版本"), 'success');
+      else if (info.available === true) toast.push(trt`发现新版本 ${info.tag ?? info.latest ?? ''}`, 'info');
+    } catch (e) {
+      toast.push((e as Error).message, 'error');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const loadLogs = async (level = '') => {
     try {
@@ -502,16 +531,8 @@ export function SettingsPage({ refresh }: PageProps) {
           <PanelHead
             title={tr("关于")}
             actions={
-              <Button
-                variant="secondary"
-                onClick={() =>
-                  toast.push(
-                    trt`当前为 v${version?.version ?? '0.1.0'}（本地构建版，未接入在线升级通道）；请从分发渠道获取新版本后重新运行安装包。`,
-                    'info',
-                  )
-                }
-              >
-                <Info className="size-3.5" />{tr("\n                检查更新\n              ")}</Button>
+              <Button variant="secondary" onClick={() => void checkUpdate()} disabled={checkingUpdate}>
+                <Info className="size-3.5" />{checkingUpdate ? tr("检查中…") : tr("检查更新")}</Button>
             }
           />
           <div className="flex flex-wrap items-center gap-4 px-5 py-4">
@@ -529,6 +550,49 @@ export function SettingsPage({ refresh }: PageProps) {
             <Button variant="secondary" onClick={() => void api.get<VersionInfo>('/api/system/version').then(setVersion)}>
               <RefreshCw className="size-3.5" />{tr("\n              刷新信息\n            ")}</Button>
           </div>
+          {update ? (
+            <div className="border-t border-line px-5 py-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {update.available === true ? (
+                  <Badge tone="warn" dot={false}>{trt`新版本 ${update.latest ?? ''} 可下载`}</Badge>
+                ) : update.available === false ? (
+                  <Badge tone="ok" dot={false}>{tr("已是最新版本")}</Badge>
+                ) : (
+                  <Badge tone="muted" dot={false}>{tr("检查未完成")}</Badge>
+                )}
+                <span className="text-[11px] text-ink-faint">
+                  {trt`当前 v${update.current}`}{update.tag ? ` · ${update.tag}` : ''}
+                  {update.publishedAt ? ` · ${new Date(update.publishedAt).toLocaleDateString()}` : ''}
+                </span>
+              </div>
+              {update.error ? <p className="mt-2 text-[11.5px] text-err">{update.error}</p> : null}
+              {update.notes ? (
+                <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-line bg-surface-2 p-3 font-sans text-[11px] leading-relaxed text-ink-dim">{update.notes}</pre>
+              ) : null}
+              {update.assets.length > 0 ? (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {update.assets.map((a) => (
+                    <a
+                      key={a.name}
+                      href={a.downloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-3 text-[12px] text-ink hover:border-line-strong hover:bg-surface-3"
+                    >
+                      <Download className="size-3.5" />
+                      {a.name}
+                      {a.size ? <span className="text-ink-faint">{(a.size / 1048576).toFixed(1)} MB</span> : null}
+                    </a>
+                  ))}
+                </div>
+              ) : null}
+              {update.url ? (
+                <a href={update.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-[11px] text-accent hover:underline">
+                  {tr("查看 GitHub Release")} ↗
+                </a>
+              ) : null}
+            </div>
+          ) : null}
         </Panel>
       </div>
 

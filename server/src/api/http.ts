@@ -23,6 +23,7 @@ import type { ProbeResult } from '../core/upstream-probe.ts';
 import { docker } from '../docker/engine.ts';
 import { LOCAL_WINDOWS_ID } from '../nodes/local-windows.ts';
 import { createBackup, queryLogs, restoreBackup, versionInfo } from './system.ts';
+import { checkForUpdates } from './updates.ts';
 import type { Settings } from '../domain/types.ts';
 
 /**
@@ -570,6 +571,10 @@ export function createApiServer(): http.Server {
         // ---- System: version / logs / backup / restore ----
         if (url.pathname === '/api/system/version' && method === 'GET') {
           return json(res, 200, versionInfo());
+        }
+        if (url.pathname === '/api/system/update-check' && method === 'GET') {
+          // Never returns a non-2xx for network failure: the UI renders `error` as inline state
+          return json(res, 200, await checkForUpdates(versionInfo().version));
         }
         if (url.pathname === '/api/system/logs' && method === 'GET') {
           const level = q.get('level') ?? undefined;

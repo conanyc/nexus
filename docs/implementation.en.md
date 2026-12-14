@@ -143,6 +143,25 @@ The design document recommended Tauri (Rust + React) for the GUI and Go for the 
 
 The boundaries of the real trade-offs are documented in `docs/testing.md` §6.
 
-## 12. Qianfan Price Auto-Sync
+## 12. Update Check (GitHub Releases)
+
+"Settings → About → Check for updates" calls the local API `GET /api/system/update-check`. The server requests
+`https://api.github.com/repos/conanyc/nexus/releases/latest`, compares the tag with the installed `package.json`
+version and returns a structured result.
+
+- Every release created by `scripts/release.mjs` is tagged `v<version>` and carries two exe assets, so the check
+  reads the version from the tag (stripping `v`) and compares `major.minor.patch` numerically, with no semver
+  dependency.
+- Only the `latest` endpoint is used: drafts and prereleases are excluded, so an unpublished build is never
+  offered. Unparseable tags are rejected.
+- The request is read-only and unauthenticated — public releases need no token, so neither side touches GitHub
+  credentials. A `User-Agent` and API version header are sent, with an 8-second timeout.
+- Network failures, rate limiting (HTTP 403) and "no releases yet" (404) are returned as an `error` field with
+  HTTP 200 and rendered inline. Raw exceptions are never forwarded (they could expose proxy details).
+- Results appear in the About panel: version badge, publish date, release notes and asset download links.
+  `target="_blank"` links are routed to the system browser by the desktop shell's `setWindowOpenHandler`, so
+  the management UI is never replaced.
+
+## 13. Qianfan Price Auto-Sync
 
 `node scripts/sync-qianfan-prices.mjs` previews differences; add `--apply` to write them. A weekly job is configured to automatically fetch the official "Model Service Billing" page every Monday at 09:00. The rule is: promotional prices take priority + the peak tier, with units converted to yuan per million Tokens; only models already in the presets are updated (no additions, no guessed prices), writing both to `presets.ts` (effective for new seeds) and to local database aliases (effective for existing users). If a website redesign causes parsing to fail, an error is reported and nothing is written. After source presets are updated, the desktop app must be repackaged to take effect; before running `--apply`, it is advisable to close the running app to avoid database locks.

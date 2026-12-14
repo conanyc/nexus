@@ -78,6 +78,13 @@ import {
 import { resolveRoute } from '../server/src/gateway/routes.ts';
 import { nodeTargetFor } from '../server/src/cli/runtime.ts';
 import {
+  compareVersions,
+  parseLatestRelease,
+  RELEASES_API,
+  UPDATE_REPO,
+  versionFromTag,
+} from '../server/src/api/updates.ts';
+import {
   DSH_CRED_REL,
   DSH_HOME_LABEL,
   DSH_PATCH_REL,
@@ -848,7 +855,8 @@ eq(dshPathRemovals([''], {}, otherCli).length, 0, '空目录名被忽略');
   eq(svc.includes('dshUninstallScript()'), true, '容器卸载调用完整清理脚本');
 }
 
-console.log('dsh-TUI 凭据与模型钉选');const dshCred = mergeDshCredential('DEEPSEEK_API_KEY: sk-abc\n', 'nm_localwin');
+console.log('dsh-TUI 凭据与模型钉选');
+const dshCred = mergeDshCredential('DEEPSEEK_API_KEY: sk-abc\n', 'nm_localwin');
 eq(dshCred.includes('DEEPSEEK_API_KEY: sk-abc'), true, '凭据文件里用户已有条目保留');
 eq(dshCred.includes('NEXUS_API_KEY: nm_localwin'), true, '写入虚拟 Key');
 eq(mergeDshCredential(dshCred, 'nm_localwin'), dshCred, '重复写入凭据幂等');
@@ -864,6 +872,51 @@ eq(removeDshModelPin(dshPin), null, '移除钉选后只剩我们的内容时清�
 eq(removeDshModelPin('{"provider":"deepseek-official","model":"deepseek-chat"}')?.includes('deepseek-official'), true, '用户自己的路由不动');
 eq(isDshPinned(dshPin), true, '识别已钉选');
 eq(isDshPinned('{"provider":"deepseek-official","model":"x"}'), false, '别的路由不算已钉选');
+
+console.log('GitHub Release 更新检查');
+eq(UPDATE_REPO, 'conanyc/nexus', '仓库常量与发版脚本的 origin 一致');
+eq(RELEASES_API.includes('/releases/latest'), true, '查 latest 而非全部 release（草稿/预发布不参与）');
+eq(compareVersions('0.1.0', '0.1.1'), -1, '小版本落后');
+eq(compareVersions('0.1.1', '0.1.0'), 1, '小版本领先');
+eq(compareVersions('1.0.0', '1.0.0'), 0, '版本相等');
+eq(compareVersions('v0.2.0', '0.1.9'), 1, '容忍 v 前缀');
+eq(compareVersions('1.10.0', '1.9.9'), 1, '按数值而非字符串比较');
+eq(compareVersions('abc', '1.0.0'), null, '非法版本号返回 null');
+eq(versionFromTag('v0.1.1'), '0.1.1', '从 tag 剥 v');
+eq(versionFromTag('0.1.1'), '0.1.1', '无 v 也接受');
+eq(versionFromTag('release-x'), null, '非版本 tag 拒绝');
+const relPayload = {
+  tag_name: 'v0.1.1',
+  html_url: 'https://github.com/conanyc/nexus/releases/tag/v0.1.1',
+  published_at: '2026-12-14T00:00:00Z',
+  body: 'release notes',
+  assets: [
+    { name: 'Nexus-Setup-0.1.1.exe', size: 1000, browser_download_url: 'https://x/setup.exe' },
+    { name: 'blockmap', size: 10, browser_download_url: 'https://x/blockmap' },
+    { name: 'no-url' },
+  ],
+};
+const rel = parseLatestRelease(relPayload, '0.1.0');
+eq(rel.available, true, '有更新');
+eq(rel.latest, '0.1.1', '最新版本去掉 v');
+eq(rel.tag, 'v0.1.1', '保留原始 tag 供展示');
+eq(rel.assets.length, 2, '只收集有名字与下载链接的资产');
+eq(rel.assets[0].downloadUrl, 'https://x/setup.exe', '下载链接映射');
+eq(rel.notes, 'release notes', 'Release 说明保留');
+eq(parseLatestRelease(relPayload, '0.1.1').available, false, '当前版本已最新');
+eq(parseLatestRelease({ ...relPayload, draft: true }, '0.1.0').error !== null, true, '草稿被跳过');
+eq(parseLatestRelease({ ...relPayload, prerelease: true }, '0.1.0').error !== null, true, '预发布被跳过');
+eq(parseLatestRelease({ tag_name: 'bad-tag' }, '0.1.0').error !== null, true, '非法 tag 不进入结果');
+eq(parseLatestRelease(null, '0.1.0').error !== null, true, '空数据不抛异常');
+{
+  const ui = fs.readFileSync(new URL('../web/src/pages/Settings.tsx', import.meta.url), 'utf8');
+  eq(ui.includes('/api/system/update-check'), true, '关于页调用更新检查接口');
+  eq(ui.includes('target="_blank"'), true, '下载链接在系统浏览器打开');
+}
+{
+  const apiSrc = fs.readFileSync(new URL('../server/src/api/http.ts', import.meta.url), 'utf8');
+  eq(apiSrc.includes('/api/system/update-check'), true, '后端注册更新检查路由');
+}
 
 console.log(`\n${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

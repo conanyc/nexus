@@ -146,6 +146,8 @@ Data retention: `usage_records` and `activity` older than 90 days are automatica
 | After uninstall, session history disappeared | Uninstall never deletes `~/.dsh-tui/`; loss would come from the client's own cleanup | That directory is preserved by design; Nexus only removes the fields it wrote in `model.json` |
 | Docker CLI hangs but the page works | Docker Desktop container lifecycle API is blocked (read APIs work) | Restart Docker Desktop; this app uses the Engine API and is unaffected by CLI blocking |
 | Port in use | 8789 / 8899 are occupied | Change `apiPort` / `gatewayPort` in `settings.json` and restart |
+| Update check reports "cannot reach GitHub" or times out | The server cannot reach `api.github.com` (corporate network / proxy not configured); the check times out after 8 seconds | Give the app process a working network route and retry; the check is read-only and needs no GitHub token |
+| Update check shows a release older than the installed version | No Release published yet: the release script tags first and uploads the Release/exes last | Expected behavior; trust the GitHub Releases page. A higher local version means this build has not been published |
 
 ---
 

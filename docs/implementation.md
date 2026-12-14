@@ -143,6 +143,16 @@ dsh-TUI（DeepSeek Harness 的终端前端）的模型接入既不是环境变�
 
 真实取舍的边界见 `docs/testing.md` §6。
 
-## 12. 千帆价格自动同步
+## 12. 检查更新（GitHub Release）
+
+「设置 → 关于 → 检查更新」调用本地 API `GET /api/system/update-check`，由服务端请求 `https://api.github.com/repos/conanyc/nexus/releases/latest`，与 `package.json` 的当前版本比较后返回结构化结果。
+
+- 每次发版（`scripts/release.mjs`）用 `v<version>` 作 tag 创建 Release 并上传两个 exe，所以检查逻辑按 tag 取版本号（剥掉 `v`），按数值逐段比较 `major.minor.patch`，不使用 semver 依赖。
+- 只认 `latest` 端点：草稿与预发布不参与，避免把未正式发布的包推给用户；tag 无法解析时不进入结果。
+- 请求为只读、无需 Token：公开 Release 不需要凭证，因此客户端与服务端的检查过程都不接触 GitHub 凭据。带 `User-Agent` 与 API 版本头，8 秒超时。
+- 网络失败、限流（HTTP 403）、仓库尚无 Release（404）都作为 `error` 字段随 `200` 返回，由 UI 就地展示；不向前端抛出原始异常，避免代理信息泄漏。
+- 结果在"关于"面板展开显示：版本徽章、发布时间、Release 说明与资产下载链接。`target="_blank"` 外链由桌面壳的 `setWindowOpenHandler` 转到系统浏览器，不会替换管理界面。
+
+## 13. 千帆价格自动同步
 
 `node scripts/sync-qianfan-prices.mjs` 预览差异，加 `--apply` 写入；已配置每周一 09:00 自动抓取官网「模型服务计费」页更新。口径为活动价优先 + 高峰档、单位换算成元/百万 Token，只更新预设里已有的模型（不新增、不猜价），同时写入 `presets.ts`（新播种生效）与本机数据库别名（老用户生效）。官网改版导致解析失败时会报告错误、不写入。源码预设更新后需重新打包桌面版才生效；`--apply` 前建议先关闭运行中的应用，避免数据库占用。
