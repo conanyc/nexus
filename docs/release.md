@@ -84,6 +84,12 @@ npm run release
 npm run release -- --skip-publish
 ```
 
+示例：tag 与 exe 已就绪，只补发 Release（失败恢复）：
+
+```powershell
+npm run release -- --publish-only
+```
+
 ## 5. 失败处理
 
 - **tag 已存在**：改 `package.json` 版本号，或 `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`。
@@ -93,7 +99,7 @@ npm run release -- --skip-publish
   - 来源是 `Git 凭据管理器`：用 `git credential fill` 确认能取到 `github.com` 凭证，必要时重新 `git push` 一次完成登录。
   - 报 `403 Resource not accessible by personal access token` 说明凭证对仓库没有 `Contents` 权限：细粒度 token 需在 `Settings → Repository permissions → Contents` 设为 `Read and write`（仅 `Read` 也不行，创建 Release 需要写）。
   - 脚本会在打包前先校验凭证（`GET /repos/:owner/:repo`），权限不足会立即退出，不会白等一次完整打包。
-- **push 成功但 Release 上传失败**：tag 已推到远端，可到 GitHub 页面手动补建 Release，或修复后重跑（需先删远端 tag）。
+- **push 成功但 Release 上传失败**：tag 与 exe 都已就位，无需删 tag 重打。用 `npm run release -- --publish-only` 补发：它跳过打包/commit/tag/push，只创建 Release 并上传 `release/` 里已有的 exe；若 Release 已部分创建会复用，已上传的资产会跳过。网络类失败会打印具体 `cause` 并自动重试 3 次。
 - **打包产物为空**：检查 `node scripts/build.mjs` 是否成功，以及 `electron-builder.yml` 的 target 配置。
 - **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**：旧脚本复用固定输出目录时，上次失败残留的文件被锁。新脚本已改用时间戳子目录，重跑即可；若仍出现，关闭 Nexus 与资源管理器中打开该目录的窗口后再试。
 

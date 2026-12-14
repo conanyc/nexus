@@ -84,6 +84,12 @@ Example: tag and push only, no Release:
 npm run release -- --skip-publish
 ```
 
+Example: tag and exes are ready, publish the Release only (failure recovery):
+
+```powershell
+npm run release -- --publish-only
+```
+
 ## 5. Failure Handling
 
 - **Tag already exists**: bump `package.json`, or run `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`.
@@ -93,7 +99,7 @@ npm run release -- --skip-publish
   - Source `Git 凭据管理器` / `Git Credential Manager`: confirm `git credential fill` returns a `github.com` credential; if not, run `git push` once to log in again.
   - `403 Resource not accessible by personal access token` means the credential has no `Contents` access to the repo: for a fine-grained PAT set `Settings → Repository permissions → Contents` to `Read and write` (`Read` alone is not enough — creating a Release needs write).
   - The script validates the credential before packaging (`GET /repos/:owner/:repo`) and exits immediately if the permission is missing, so you don't waste a full build.
-- **Push succeeded but upload failed**: the tag is already on the remote; create the Release manually on GitHub, or delete the remote tag and rerun.
+- **Push succeeded but upload failed**: the tag and exes are already in place — no need to delete the tag. Run `npm run release -- --publish-only`: it skips build/commit/tag/push and only creates the Release and uploads the exes already in `release/`. A partially created Release is reused and already-uploaded assets are skipped. Network failures print the underlying `cause` and retry three times.
 - **No build artifacts**: check `node scripts/build.mjs` and the targets in `electron-builder.yml`.
 - **`EBUSY: ...win-unpacked.tmp\resources\default_app.asar`**: the old script reused a fixed output dir, so a locked leftover from a failed run broke the build. The current script uses a timestamped child dir — just retry. If it persists, close Nexus and any Explorer window open on that folder.
 
