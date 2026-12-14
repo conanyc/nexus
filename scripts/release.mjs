@@ -13,6 +13,7 @@
  *   --dry-run       Preview every step without changing state or publishing
  *   --skip-publish  Build + tag + push, but skip creating the GitHub Release
  *   --no-commit     Do not auto-commit working-tree changes (requires a clean tree)
+ *   --publish-only  Skip build/commit/tag/push; publish the exe files already in release/
  *   --notes "..."   Custom Release notes (or use the RELEASE_NOTES env var)
  *
  * Credentials: prefers the GH_TOKEN env var; falls back to the Git credential
@@ -30,6 +31,7 @@ const args = process.argv.slice(2);
 const DRY = args.includes('--dry-run');
 const SKIP_PUBLISH = args.includes('--skip-publish');
 const NO_COMMIT = args.includes('--no-commit');
+const PUBLISH_ONLY = args.includes('--publish-only');
 // Each run gets a fresh child directory. Reusing a fixed output dir lets a stale/locked
 // `win-unpacked.tmp` from a previous failed build break electron-builder with EBUSY.
 const TMP_ROOT = path.join(ROOT, '.release-build');
@@ -115,6 +117,31 @@ function ghHeaders() {
   };
 }
 
+/**
+ * fetch with a timeout and a useful error message.
+ *
+ * A bare `TypeError: fetch failed` hides the cause (ECONNRESET, proxy refusal, TLS, ...), which made the
+ * Release step impossible to diagnose. Surface `e.cause` and the target URL so the next failure says
+ * exactly what broke. Injected NODE_OPTIONS / TLS overrides from desktop wrappers are cleared here as
+ * they are for child processes.
+ */
+async function apiFetch(url, init = {}, { timeoutMs = 30000, attempts = 3 } = {}) {
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (e) {
+      last = e;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 800 * (i + 1)));
+      }
+    }
+  }
+  const cause = last?.cause;
+  const detail = [cause?.code, cause?.message, last?.name].filter(Boolean).join(' / ');
+  throw new Error(`请求 ${url} 失败（重试 ${attempts} 次）：${detail || last?.message || last}`);
+}
+
 /** Read-only git command */
 function git(args) {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
@@ -160,8 +187,14 @@ async function main() {
   const branch = git(['branch', '--show-current']);
   if (!branch) fail('无法获取当前分支名');
 
-  if (git(['rev-parse', '-q', '--verify', `refs/tags/${tag}`])) {
+  // A publish-only retry is expected to run after the tag was already pushed
+  if (!PUBLISH_ONLY && git(['rev-parse', '-q', '--verify', `refs/tags/${tag}`])) {
     fail(`tag ${tag} 已存在。请先手动改 package.json 版本号，或删除旧 tag：git tag -d ${tag}`);
+  }
+  if (PUBLISH_ONLY) {
+    const missing = [`Nexus-Setup-${version}.exe`, `Nexus-Portable-${version}.exe`]
+      .filter((n) => !fs.existsSync(path.join(ROOT, 'release', n)));
+    if (missing.length) fail(`--publish-only 需要已打包的 exe，缺少：${missing.join('、')}`);
   }
 
   const dirty = git(['status', '--porcelain']);
@@ -190,7 +223,7 @@ async function main() {
   // Credential preflight: fail fast on insufficient permissions instead of waiting through a full build
   if (!DRY && !SKIP_PUBLISH) {
     step(`校验凭证权限（${tokenSource()}）`);
-    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers: ghHeaders() });
+    const res = await apiFetch(`https://api.github.com/repos/${owner}/${repo}`, { headers: ghHeaders() });
     if (!res.ok) {
       const detail = await res.text();
       fail(
@@ -205,8 +238,9 @@ async function main() {
   }
 
   // ---------- Build ----------
-  step(`打包 exe（临时目录 ${path.relative(ROOT, TMP_OUT)}，避免文件锁）`);
-  if (!DRY) {
+  if (PUBLISH_ONLY) step(`仅发布：使用 release/ 中已有的 ${version} 安装包，跳过打包与 git 操作`);
+  else step(`打包 exe（临时目录 ${path.relative(ROOT, TMP_OUT)}，避免文件锁）`);
+  if (!DRY && !PUBLISH_ONLY) {
     // Fresh directory per run: no stale win-unpacked.tmp can collide. Best-effort sweep of old runs,
     // but never fatal here — a locked leftover from an earlier crash must not block a new build.
     if (fs.existsSync(TMP_ROOT)) {
@@ -223,25 +257,27 @@ async function main() {
     process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
     process.env.ELECTRON_BUILDER_BINARIES_MIRROR = 'https://npmmirror.com/mirrors/electron-builder-binaries/';
   }
-  run('node', ['scripts/make-icon.mjs']);
-  run('node', ['scripts/build.mjs']);
-  // --publish never: npm run release would make electron-builder trigger an implicit publish.
-  // This script creates the Release itself, so it must be disabled or the build would call the GitHub API and fail
-  run('node', [
-    'node_modules/electron-builder/cli.js',
-    '--config',
-    'electron-builder.yml',
-    '--publish',
-    'never',
-    `-c.directories.output=${TMP_OUT}`,
-  ]);
+  if (!PUBLISH_ONLY) {
+    run('node', ['scripts/make-icon.mjs']);
+    run('node', ['scripts/build.mjs']);
+    // --publish never: npm run release would make electron-builder trigger an implicit publish.
+    // This script creates the Release itself, so it must be disabled or the build would call the GitHub API and fail
+    run('node', [
+      'node_modules/electron-builder/cli.js',
+      '--config',
+      'electron-builder.yml',
+      '--publish',
+      'never',
+      `-c.directories.output=${TMP_OUT}`,
+    ]);
+  }
 
-  const exeNames = DRY
+  const exeNames = DRY || PUBLISH_ONLY
     ? [`Nexus-Setup-${version}.exe`, `Nexus-Portable-${version}.exe`]
     : fs.readdirSync(TMP_OUT).filter((f) => f.endsWith('.exe'));
   if (!DRY && exeNames.length === 0) fail('打包产物中没有 exe，请检查 electron-builder 输出。');
 
-  if (!DRY) {
+  if (!DRY && !PUBLISH_ONLY) {
     step('回拷 exe 到 release/，然后删除临时打包目录');
     fs.mkdirSync(path.join(ROOT, 'release'), { recursive: true });
     for (const name of exeNames) {
@@ -253,13 +289,15 @@ async function main() {
   }
 
   // ---------- Commit / tag / push ----------
-  if (dirty && !NO_COMMIT) {
-    gitMut(['add', '-A']);
-    gitMut(['commit', '-m', `chore(release): ${tag}`]);
+  if (!PUBLISH_ONLY) {
+    if (dirty && !NO_COMMIT) {
+      gitMut(['add', '-A']);
+      gitMut(['commit', '-m', `chore(release): ${tag}`]);
+    }
+    gitMut(['tag', '-a', tag, '-m', `Release ${tag}`]);
+    gitMut(['push', 'origin', branch]);
+    gitMut(['push', 'origin', tag]);
   }
-  gitMut(['tag', '-a', tag, '-m', `Release ${tag}`]);
-  gitMut(['push', 'origin', branch]);
-  gitMut(['push', 'origin', tag]);
 
   // ---------- GitHub Release ----------
   if (SKIP_PUBLISH) {
@@ -280,26 +318,42 @@ async function main() {
     step(`创建 GitHub Release ${tag} 并上传 ${exeNames.length} 个 exe`);
     if (!DRY) {
       const headers = ghHeaders();
-      const createRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases`, {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tag_name: tag, name: `Nexus ${tag}`, body, draft: false, prerelease: false }),
-      });
-      if (!createRes.ok) {
-        const detail = await createRes.text();
-        fail(`创建 Release 失败（HTTP ${createRes.status}）：${detail.slice(0, 300)}`);
+      // Idempotent: a failed upload may leave the Release behind. Reuse it instead of colliding on tag.
+      const existing = await apiFetch(`https://api.github.com/repos/${owner}/${repo}/releases/tags/${tag}`, { headers });
+      let release;
+      if (existing.ok) {
+        release = await existing.json();
+        console.log(`  Release 已存在，复用：${release.html_url}`);
+      } else if (existing.status === 404) {
+        const createRes = await apiFetch(`https://api.github.com/repos/${owner}/${repo}/releases`, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tag_name: tag, name: `Nexus ${tag}`, body, draft: false, prerelease: false }),
+        });
+        if (!createRes.ok) {
+          const detail = await createRes.text();
+          fail(`创建 Release 失败（HTTP ${createRes.status}）：${detail.slice(0, 300)}`);
+        }
+        release = await createRes.json();
+        console.log(`  Release: ${release.html_url}`);
+      } else {
+        fail(`查询 Release 失败（HTTP ${existing.status}）：${(await existing.text()).slice(0, 300)}`);
       }
-      const release = await createRes.json();
-      console.log(`  Release: ${release.html_url}`);
 
       const uploadBase = release.upload_url.split('{')[0];
+      const have = new Set((release.assets ?? []).map((a) => a.name));
       for (const name of exeNames) {
+        if (have.has(name)) {
+          console.log(`  已存在，跳过 ${name}`);
+          continue;
+        }
         const file = fs.readFileSync(path.join(ROOT, 'release', name));
-        const upRes = await fetch(`${uploadBase}?name=${encodeURIComponent(name)}`, {
+        // 120 MB over a filtered connection can outlive the default timeout
+        const upRes = await apiFetch(`${uploadBase}?name=${encodeURIComponent(name)}`, {
           method: 'POST',
           headers: { ...headers, 'Content-Type': 'application/octet-stream' },
           body: file,
-        });
+        }, { timeoutMs: 300000, attempts: 3 });
         if (!upRes.ok) {
           const detail = await upRes.text();
           fail(`上传 ${name} 失败（HTTP ${upRes.status}）：${detail.slice(0, 300)}`);
