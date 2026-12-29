@@ -45,6 +45,14 @@ const KNOWN: KnownCode[] = [
     code: 'AccessDenied',
     hint: '鉴权头写法不对：千帆的 OpenAI 兼容端点只认 Authorization: Bearer，发 x-api-key 会得到 AccessDenied。',
   },
+  {
+    code: '401002',
+    hint: '腾讯云 TokenHub 的 API Key 无效，或 Key 与 Base URL 不在同一站点：广州和新加坡的 Key 不互通。用套餐 Key（sk-tp- 开头）的话要改填到「腾讯云 TokenHub Token Plan」。',
+  },
+  {
+    code: '20033',
+    hint: '模型名不在当前腾讯云 Token Plan 放行名单里。换用方案里列出的模型，并确认 Model ID 全部小写。',
+  },
 ];
 
 /** Find a known error code in the response body and return an actionable explanation; return null if none matches */

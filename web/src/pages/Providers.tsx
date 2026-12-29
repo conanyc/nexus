@@ -31,6 +31,7 @@ const VENDOR_LABEL: Record<string, string> = {
   qianfan: tr("百度千帆"),
   kimi: tr("Kimi / 月之暗面"),
   zhipu: tr("智谱 GLM"),
+  tencent: tr("腾讯云"),
 };
 
 const vendorLabel = (v: string) => VENDOR_LABEL[v] ?? v;

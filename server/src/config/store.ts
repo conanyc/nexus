@@ -396,8 +396,8 @@ export const providersStore = {
 
     const done = new Set(loadSettings().seededPresets ?? []);
     for (const preset of PRESETS) {
-      // Only auto-add these two; leave the rest as the user's own additions/deletions
-      if (preset.key !== 'deepseek' && preset.key !== 'qianfan' && preset.key !== 'kimi-code') continue;
+      // Only auto-add these; leave the rest as the user's own additions/deletions
+      if (!['deepseek', 'qianfan', 'kimi-code', 'tencent'].includes(preset.key)) continue;
       if (done.has(preset.key)) continue;
       done.add(preset.key);
       const exists = (db.prepare('SELECT COUNT(*) AS c FROM providers WHERE preset_key = ?').get(preset.key) as {
@@ -541,6 +541,8 @@ function seedAliases(provider: ModelProvider, preset: ProviderPreset): void {
     moonshot: [['kimi', 'kimi-k3.1-pro']],
     zhipu: [['glm', 'glm-5.1']],
     'zhipu-coding': [['glm-coding', 'glm-5.1']],
+    tencent: [['hy4-flash', 'hy4-flash'], ['hy4', 'hy4']],
+    'tencent-plan': [['tencent-plan', 'hy4-flash']],
   };
   for (const [alias, modelId] of seeds[preset.key] ?? []) {
     const m = findPresetModel(preset, modelId);

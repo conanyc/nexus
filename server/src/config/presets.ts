@@ -11,6 +11,9 @@ import type { EndpointProtocol, ProviderEndpoint } from '../domain/types.ts';
  *   GLM        https://open.bigmodel.cn/pricing (Coding Plan endpoint /api/anthropic)
  *   Anthropic  https://docs.anthropic.com/en/docs/about-claude/models
  *   OpenAI     https://platform.openai.com/docs/models
+ *   Tencent TokenHub https://cloud.tencent.com/document/product/1823/130079 (models & endpoints)
+ *                    https://cloud.tencent.com/document/product/1823/130055 (Guangzhou pricing)
+ *                    https://cloud.tencent.com/document/product/1823/130060 (Token Plan)
  *
  * Three conventions:
  *   1. A vendor can have **multiple endpoints** (OpenAI-compatible / Anthropic-compatible / Responses),
@@ -397,6 +400,126 @@ const ZHIPU_CODING: ProviderPreset = {
   ],
 };
 
+/** Tencent Cloud TokenHub pay-as-you-go: one Key drives OpenAI / Responses / Anthropic (Guangzhou) */
+const TENCENT: ProviderPreset = {
+  key: 'tencent',
+  vendor: 'tencent',
+  name: '腾讯云 TokenHub',
+  kind: 'openai',
+  baseUrl: 'https://tokenhub.tencentmaas.com/v1',
+  endpoints: [
+    { protocol: 'openai', baseUrl: 'https://tokenhub.tencentmaas.com/v1', label: 'OpenAI 兼容' },
+    { protocol: 'responses', baseUrl: 'https://tokenhub.tencentmaas.com/v1', label: 'Responses API', note: 'Codex CLI 走这条' },
+    {
+      protocol: 'anthropic',
+      baseUrl: 'https://tokenhub.tencentmaas.com/v1',
+      label: 'Anthropic 兼容',
+      note: 'Claude Code 用这条，Key 与上面两条相同',
+      authStyle: 'both',
+    },
+  ],
+  keyScope: 'general',
+  docsUrl: 'https://cloud.tencent.com/document/product/1823/130079',
+  currency: 'CNY',
+  keyPlaceholder: 'sk-…（TokenHub API Key 管理页创建）',
+  hint: '广州地域地址，价格按广州刊例价；新加坡地域换成 tokenhub-intl.tencentmaas.com，两地 Key 不互通。模型要先在控制台开通，否则返回 402。办了 Token Plan 的话选下面那个方案。',
+  keyCrossHints: [
+    {
+      pattern: '^sk-tp-',
+      suggestPreset: 'tencent-plan',
+      message: '这把 Key 是 Token Plan 套餐 Key，填在按量付费的「腾讯云 TokenHub」里会被上游拒绝。应改用「腾讯云 TokenHub Token Plan」。',
+    },
+  ],
+  models: [
+    { id: 'hy4-flash', label: 'Hy4.1 flash', context: '1M / 输出 64K', input: 0.5, output: 2, note: 'Hy4 flash 已静默升级为 Hy4.1 flash；缓存命中 0.02 元/M' },
+    { id: 'hy4', label: 'Hy4', context: '1M / 输出 64K', input: 6, output: 18, note: '2026-12-31 前按目录价 5 折结算；缓存命中 0.3 元/M' },
+    { id: 'hy3', label: 'Hy3', context: '256K / 输出 128K', input: 1, output: 4, note: '缓存命中 0.25 元/M' },
+    { id: 'deepseek/deepseek-flash', label: 'DeepSeek V4.1 Flash 1214（原厂直供）', context: '1M / 输出 384K', input: 2, output: 8, note: '高峰价；闲时 1 / 4 元/M' },
+    { id: 'deepseek/deepseek-v4-pro', label: 'DeepSeek V4 Pro 0813（原厂直供）', context: '1M / 输出 384K', input: 9, output: 27, note: '高峰价；闲时 4.5 / 13.5 元/M' },
+    { id: 'deepseek-v4.1-flash-1214', label: 'DeepSeek V4.1 Flash 1214', context: '1M / 输出 384K', input: 2, output: 8, note: '高峰价；闲时 1 / 4 元/M' },
+    { id: 'deepseek-v4-pro-0813', label: 'DeepSeek V4 Pro 0813', context: '1M / 输出 384K', input: 9, output: 27, note: '高峰价；闲时 4.5 / 13.5 元/M' },
+    { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', context: '1M / 输出 384K', input: 12, output: 24, note: '不分峰谷' },
+    { id: 'glm-5.4', label: 'GLM-5.4', context: '1M / 输出 128K', input: 8, output: 28 },
+    { id: 'glm-5.3', label: 'GLM-5.3', context: '1M / 输出 128K', input: 8, output: 28 },
+    { id: 'glm-5.3-flash', label: 'GLM-5.3-Flash', context: '1M / 输出 128K', input: 0.8, output: 2.8 },
+    { id: 'glm-5.3-flashx', label: 'GLM-5.3-FlashX', context: '1M / 输出 128K', input: 2, output: 7 },
+    { id: 'glm-5.2', label: 'GLM-5.2', context: '1M / 输出 128K', input: 8, output: 28 },
+    { id: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro', context: '1M', input: 13, output: 68 },
+    { id: 'kimi-k3.1-pro-highspeed', label: 'Kimi K3.1 Pro HighSpeed', context: '1M', input: 26, output: 136 },
+    { id: 'kimi-k3', label: 'Kimi K3', context: '1M', input: 20, output: 100 },
+    { id: 'kimi-k2.8-preview', label: 'Kimi K2.8 Preview', context: '1M', input: 6.5, output: 27 },
+    { id: 'kimi-k2.6', label: 'Kimi K2.6', context: '256K', input: 6.5, output: 27 },
+    { id: 'minimax-m4', label: 'MiniMax-M4', context: '1M / 输出 256K', input: 5, output: 20 },
+    { id: 'minimax-m4-highspeed', label: 'MiniMax-M4-Highspeed', context: '1M / 输出 256K', input: 10, output: 40 },
+    { id: 'minimax-m3.1-flash', label: 'MiniMax-M3.1-Flash', context: '1M / 输出 512K', input: 1, output: 4 },
+    { id: 'mimo-v2.6-pro', label: 'MiMo-V2.6-Pro', context: '1M / 输出 128K', input: 3, output: 6 },
+    { id: 'mimo-v2.6-flash', label: 'MiMo-V2.6-Flash', context: '1M / 输出 128K', input: 1, output: 2 },
+    { id: 'step-5', label: 'Step 5', context: '1M / 输出 64K', input: 7, output: 20 },
+  ],
+};
+
+/** Tencent Cloud Token Plan: subscription key (sk-tp-), AI tools only, separate /plan/v3 and /plan/anthropic paths */
+const TENCENT_PLAN: ProviderPreset = {
+  key: 'tencent-plan',
+  vendor: 'tencent',
+  name: '腾讯云 TokenHub Token Plan',
+  kind: 'openai',
+  baseUrl: 'https://tokenhub.tencentmaas.com/plan/v3',
+  endpoints: [
+    {
+      protocol: 'openai',
+      baseUrl: 'https://tokenhub.tencentmaas.com/plan/v3',
+      label: 'Token Plan · OpenAI 兼容',
+      note: '完整路径 /plan/v3/chat/completions，不带 v1',
+      pathStyle: 'bare',
+    },
+    {
+      protocol: 'responses',
+      baseUrl: 'https://tokenhub.tencentmaas.com/plan/v3',
+      label: 'Token Plan · Responses API',
+      note: '完整路径 /plan/v3/responses',
+      pathStyle: 'bare',
+    },
+    {
+      protocol: 'anthropic',
+      baseUrl: 'https://tokenhub.tencentmaas.com/plan/anthropic',
+      label: 'Token Plan · Anthropic 兼容',
+      note: 'Claude Code 用这条，完整路径 /plan/anthropic/v1/messages',
+      authStyle: 'both',
+    },
+  ],
+  keyScope: 'plan',
+  keyScopeNote: 'Token Plan 专属 Key（sk-tp- 开头），通用版与 Hy 版共用一把；只允许在 AI 工具里用，禁止脚本或后端自动化调用。按量付费 Key 在这里会被 401。',
+  docsUrl: 'https://cloud.tencent.com/document/product/1823/130119',
+  currency: 'CNY',
+  keyPlaceholder: 'sk-tp-…（Token Plan 套餐 Key）',
+  hint: '订阅制按积分扣额度，没有单 Token 单价，成本记 0。套餐内的模型会动态调整，以控制台当前展示为准；Model ID 必须全小写。',
+  models: [
+    { id: 'hy4-flash', label: 'Hy4.1 flash', context: '1M / 输出 64K' },
+    { id: 'hy4', label: 'Hy4', context: '1M / 输出 64K' },
+    { id: 'tc-code-latest', label: 'Auto（智能路由）', context: '随套餐', note: '仅通用 Token Plan；系统自动匹配模型' },
+    { id: 'deepseek/deepseek-flash', label: 'DeepSeek V4.1 Flash 1017（原厂直供）', context: '1M / 输出 384K' },
+    { id: 'deepseek/deepseek-v4-pro', label: 'DeepSeek V4 Pro 正式版（原厂直供）', context: '1M / 输出 384K' },
+    { id: 'deepseek-v4.1-flash-1214', label: 'DeepSeek V4.1 Flash 1214', context: '1M / 输出 384K' },
+    { id: 'deepseek-v4.1-flash-1017', label: 'DeepSeek V4.1 Flash 1017', context: '1M / 输出 384K' },
+    { id: 'deepseek-v4-pro-0813', label: 'DeepSeek V4 Pro 0813', context: '1M / 输出 384K' },
+    { id: 'glm-5.4', label: 'GLM-5.4', context: '1M / 输出 128K' },
+    { id: 'glm-5.3', label: 'GLM-5.3', context: '1M / 输出 128K' },
+    { id: 'glm-5.3-flash', label: 'GLM-5.3-Flash', context: '1M / 输出 128K' },
+    { id: 'glm-5.2', label: 'GLM-5.2', context: '1M / 输出 128K' },
+    { id: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro', context: '1M' },
+    { id: 'kimi-k3', label: 'Kimi K3', context: '1M' },
+    { id: 'kimi-k2.8-preview', label: 'Kimi K2.8 Preview', context: '1M' },
+    { id: 'kimi-k2.7-code', label: 'Kimi K2.7 Code', context: '256K', note: '2027-01-07 下线' },
+    { id: 'minimax-m4', label: 'MiniMax-M4', context: '1M / 输出 256K' },
+    { id: 'minimax-m4-highspeed', label: 'MiniMax-M4-Highspeed', context: '1M / 输出 256K' },
+    { id: 'minimax-m3.1-flash', label: 'MiniMax-M3.1-Flash', context: '1M / 输出 512K' },
+    { id: 'minimax-m3', label: 'MiniMax-M3', context: '1M / 输出 512K' },
+    { id: 'mimo-v2.6-flash', label: 'MiMo-V2.6-Flash', context: '1M / 输出 128K' },
+    { id: 'step-5', label: 'Step 5', context: '1M / 输出 64K' },
+  ],
+};
+
 export const PRESETS: ProviderPreset[] = [
   ANTHROPIC,
   OPENAI,
@@ -408,10 +531,12 @@ export const PRESETS: ProviderPreset[] = [
   MOONSHOT,
   ZHIPU,
   ZHIPU_CODING,
+  TENCENT,
+  TENCENT_PLAN,
 ];
 
 /** Plans auto-seeded on first startup (the rest are added on demand in the UI) */
-export const SEED_PRESET_KEYS = ['anthropic', 'openai', 'deepseek', 'qianfan', 'kimi-code', 'zhipu'];
+export const SEED_PRESET_KEYS = ['anthropic', 'openai', 'deepseek', 'qianfan', 'kimi-code', 'zhipu', 'tencent'];
 
 export function findPreset(key: string | null | undefined): ProviderPreset | null {
   if (!key) return null;

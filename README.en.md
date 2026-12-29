@@ -131,11 +131,14 @@ Addresses, endpoints, and model lists are built in; adding a provider requires o
 | Kimi open platform | OpenAI | general | `kimi-k3.1-pro`, `kimi-k2.6` |
 | GLM open platform | OpenAI | general | `glm-5.1`, `glm-4.6`, `glm-4.5-air` |
 | GLM Coding Plan | Anthropic | plan-only | same as GLM, endpoint `/api/anthropic` |
+| Tencent Cloud TokenHub | OpenAI + Responses + Anthropic | general | Hy4.1 flash (`hy4-flash`), Hy4, DeepSeek V4.1, GLM 5.4, Kimi K3.1, MiniMax M4, ... |
+| Tencent Cloud TokenHub Token Plan | OpenAI + Responses + Anthropic | plan-only | same as the plan's model list, plus `tc-code-latest` auto routing |
 
 ### Configuration notes
 
 - Rows marked "plan-only" require that plan's key; a pay-as-you-go key returns 401/403. The input field detects the key type from its prefix, and "Test connection" converts upstream error codes into a specific plan suggestion with a one-click fix.
 - Qianfan is the only provider with three product lines, three key types, and three endpoint formats. OpenAI-compatible paths omit `/v1`; Anthropic-compatible paths include it. The two must not be mixed.
+- Tencent Cloud TokenHub pay-as-you-go and Token Plan keys are not interchangeable: a general key goes to `/v1`, while an `sk-tp-` plan key goes to `/plan/v3` or `/plan/anthropic`. Guangzhou and Singapore keys are also site-bound; built-in prices follow the Guangzhou list.
 - Domestic providers' Anthropic endpoints accept both authentication styles (`x-api-key` and `Authorization: Bearer`); the gateway sends both.
 - USD pricing (Anthropic / OpenAI) converts to CNY at the configured rate in Settings; models without published prices are recorded as 0 and shown as "unpriced".
 

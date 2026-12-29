@@ -22,7 +22,7 @@ import {
   saveProjectBackup,
 } from '../server/src/cli/workbuddy-projects.ts';
 import { explainUpstreamAuthError } from '../server/src/core/upstream-hints.ts';
-import { findPreset } from '../server/src/config/presets.ts';
+import { findPreset, presetByBaseUrl } from '../server/src/config/presets.ts';
 import { isLocalWindows, LOCAL_WINDOWS_ID, LOCAL_WINDOWS_KEY } from '../server/src/nodes/local-windows.ts';
 import {
   extractQianfanPrices,
@@ -272,6 +272,73 @@ console.log('上游错误码解释');
     true,
     `Token Plan 预设模型都在实测白名单内（当前 ${planModels.join(' / ')}）`,
   );
+}
+
+console.log('腾讯云 TokenHub 端点与 Key 形态');
+{
+  const tencent = findPreset('tencent');
+  const plan = findPreset('tencent-plan');
+  const byProto = (preset, proto) => preset.endpoints.find((e) => e.protocol === proto);
+
+  eq(
+    targetUrl(byProto(tencent, 'openai'), '/v1/chat/completions'),
+    'https://tokenhub.tencentmaas.com/v1/chat/completions',
+    '按量付费 · OpenAI 兼容',
+  );
+  eq(
+    targetUrl(byProto(tencent, 'responses'), '/v1/responses'),
+    'https://tokenhub.tencentmaas.com/v1/responses',
+    '按量付费 · Responses API',
+  );
+  eq(
+    targetUrl(byProto(tencent, 'anthropic'), '/v1/messages'),
+    'https://tokenhub.tencentmaas.com/v1/messages',
+    '按量付费 · Anthropic 兼容',
+  );
+  eq(
+    targetUrl(byProto(plan, 'openai'), '/v1/chat/completions'),
+    'https://tokenhub.tencentmaas.com/plan/v3/chat/completions',
+    'Token Plan · OpenAI 兼容（bare，不带 v1）',
+  );
+  eq(
+    targetUrl(byProto(plan, 'responses'), '/v1/responses'),
+    'https://tokenhub.tencentmaas.com/plan/v3/responses',
+    'Token Plan · Responses API',
+  );
+  eq(
+    targetUrl(byProto(plan, 'anthropic'), '/v1/messages'),
+    'https://tokenhub.tencentmaas.com/plan/anthropic/v1/messages',
+    'Token Plan · Anthropic 兼容（带 /v1/messages）',
+  );
+
+  const tpKey = 'sk-tp-abcdef123456';
+  const generalKey = 'sk-abcdef123456';
+  eq(
+    tencent.keyCrossHints?.some((h) => new RegExp(h.pattern).test(tpKey)),
+    true,
+    'sk-tp- 开头的套餐 Key 命中「改填到 Token Plan」',
+  );
+  eq(
+    tencent.keyCrossHints?.some((h) => new RegExp(h.pattern).test(generalKey)),
+    false,
+    '按量付费 Key 不误报',
+  );
+  eq(
+    tencent.keyCrossHints?.[0]?.suggestPreset
+      ? findPreset(tencent.keyCrossHints[0].suggestPreset)?.name
+      : null,
+    '腾讯云 TokenHub Token Plan',
+    'Key 形态识别的目标方案存在',
+  );
+  eq(presetByBaseUrl('https://tokenhub.tencentmaas.com/v1')?.key, 'tencent', '按量付费地址可反查');
+  eq(presetByBaseUrl('https://tokenhub.tencentmaas.com/plan/v3')?.key, 'tencent-plan', 'Token Plan OpenAI 地址可反查');
+  eq(
+    presetByBaseUrl('https://tokenhub.tencentmaas.com/plan/anthropic')?.key,
+    'tencent-plan',
+    'Token Plan Anthropic 地址可反查',
+  );
+  eq(explainUpstreamAuthError('{"error":{"code":"401002","message":"invalid api key"}}')?.hint.includes('站点'), true, '401002 提示站点与 Key 不匹配');
+  eq(explainUpstreamAuthError('{"error":{"code":"20033","message":"invalid model"}}')?.hint.includes('小写'), true, '20033 提示模型名与小写格式');
 }
 
 /* ---------------------------------------------------------------- */

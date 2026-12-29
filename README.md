@@ -131,11 +131,14 @@ flowchart TB
 | Kimi 开放平台 | OpenAI | 通用 | `kimi-k3.1-pro`、`kimi-k2.6` |
 | GLM 开放平台 | OpenAI | 通用 | `glm-5.1`、`glm-4.6`、`glm-4.5-air` |
 | GLM Coding Plan | Anthropic | 套餐专属 | 同 GLM，端点为 `/api/anthropic` |
+| 腾讯云 TokenHub | OpenAI + Responses + Anthropic | 通用 | Hy4.1 flash（hy4-flash）、Hy4、DeepSeek V4.1、GLM 5.4、Kimi K3.1、MiniMax M4 等 |
+| 腾讯云 TokenHub Token Plan | OpenAI + Responses + Anthropic | 套餐专属 | 同套餐可用模型，另有 `tc-code-latest` 自动路由 |
 
 ### 配置注意事项
 
 - 标为「套餐专属」的提供商必须使用该套餐的 Key；使用按量付费 Key 会返回 401/403。输入框会根据 Key 前缀即时识别类型错误，「测试连接」会将上游错误码转换为具体的套餐选择提示，并提供一键修正按钮。
 - 千帆是唯一包含三条产品线、三套 Key 和三种端点格式的提供商：OpenAI 兼容路径不含 `/v1`，Anthropic 兼容路径包含 `/v1`，两者不可混用。
+- 腾讯云 TokenHub 按量付费与 Token Plan 的 Key 不通用：按量付费 Key 走 `/v1`，`sk-tp-` 开头的套餐 Key 走 `/plan/v3` 或 `/plan/anthropic`。广州与新加坡站点的 Key 也不互通；内置价格按广州刊例价。
 - 国内提供商的 Anthropic 端点同时接受两种鉴权方式（`x-api-key` 与 `Authorization: Bearer`），网关会同时发送两者。
 - 美元定价（Anthropic / OpenAI）按设置中的汇率折算为人民币；未提供公开价格的模型成本记为 0，看板标注为「未定价」。
 
